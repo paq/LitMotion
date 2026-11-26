@@ -27,8 +27,6 @@ namespace LitMotion
         public uint Flags;
         public short AdapterKind;
         public byte FastMode;
-        public byte UniformEase;
-        public byte SteadyPlaying;
         public byte NonUnitSpeed;
         public byte HasColdManaged;
         public byte FastAscii;
@@ -72,7 +70,8 @@ namespace LitMotion
         public const uint FlagHasCallbacks = 1u;
         public const uint FlagHasSkipped = 2u;
         public const uint FlagHasCompleted = 4u;
-        public const uint FlagDirtySteady = 8u;
+        const uint Playing4 = 0x03030303u;
+        const ulong Playing8 = 0x0303030303030303UL;
         public const uint FlagHasSpecial = FlagHasCallbacks | FlagHasSkipped;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -97,7 +96,7 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool CanRunSteady(in BurstKernelData d)
         {
-            return d.SteadyPlaying != 0 && d.NonUnitSpeed == 0 && d.DeltaTime >= 0.0;
+            return d.NonUnitSpeed == 0 && d.DeltaTime >= 0.0;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -174,6 +173,7 @@ namespace LitMotion
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static bool TryStepSteady4(
+            byte* statusPtr,
             double* srcTimes,
             double* dstTimes,
             double* loopStarts,
@@ -184,14 +184,21 @@ namespace LitMotion
             out float4 tf,
             out double4 curTimes)
         {
-            curTimes = *(double4*)(srcTimes + i) + dt4;
-            double4 rem = curTimes - *(double4*)(loopStarts + i);
-            double4 dDur = new double4(*(float4*)(durations + i));
-            if (Hint.Likely(math.all(rem < dDur)))
+            if (Hint.Likely(*(uint*)(statusPtr + i) == Playing4))
             {
-                *(double4*)(dstTimes + i) = curTimes;
-                tf = math.min((float4)rem * *(float4*)(invDurations + i), 1f);
-                return true;
+                curTimes = *(double4*)(srcTimes + i) + dt4;
+                double4 rem = curTimes - *(double4*)(loopStarts + i);
+                double4 dDur = new double4(*(float4*)(durations + i));
+                if (Hint.Likely(math.all(rem < dDur)))
+                {
+                    *(double4*)(dstTimes + i) = curTimes;
+                    tf = math.min((float4)rem * *(float4*)(invDurations + i), 1f);
+                    return true;
+                }
+            }
+            else
+            {
+                curTimes = default;
             }
             tf = default;
             return false;
@@ -205,11 +212,22 @@ namespace LitMotion
             out float4 p4,
             out double4 curTimes)
         {
-            if (Hint.Likely(TryStepSteady4(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, i, dt4, out var tf, out curTimes)))
+            if (Hint.Likely(TryStepSteady4(d.Slab->StatusPtr, d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, i, dt4, out var tf, out curTimes)))
             {
                 if (d.FastMode == 2)
                 {
-                    p4 = EvaluateEase4(tf, (Ease)d.UniformEase);
+                    uint e4 = *(uint*)(d.Slab->EasesPtr + i);
+                    uint e0 = e4 & 0xFFu;
+                    if (Hint.Likely(e4 == e0 * 0x01010101u))
+                    {
+                        p4 = EvaluateEase4(tf, (Ease)e0);
+                        return true;
+                    }
+                    p4 = new float4(
+                        EaseUtility.Evaluate(tf.x, (Ease)e0),
+                        EaseUtility.Evaluate(tf.y, (Ease)((e4 >> 8) & 0xFFu)),
+                        EaseUtility.Evaluate(tf.z, (Ease)((e4 >> 16) & 0xFFu)),
+                        EaseUtility.Evaluate(tf.w, (Ease)(e4 >> 24)));
                     return true;
                 }
 
@@ -259,26 +277,33 @@ namespace LitMotion
             out float progress,
             out double curTime)
         {
-            curTime = d.Slab->TimesPtr[i] + dt;
-            double rem = curTime - d.Slab->LoopStartsPtr[i];
-            double dDur = d.Slab->DurationsPtr[i];
-            if (Hint.Likely(rem < dDur))
+            if (Hint.Likely(d.Slab->StatusPtr[i] == (byte)MotionStatus.Playing))
             {
-                float tf = math.min((float)rem * d.Slab->InvDurationsPtr[i], 1f);
-                if (d.FastMode == 2)
+                curTime = d.Slab->TimesPtr[i] + dt;
+                double rem = curTime - d.Slab->LoopStartsPtr[i];
+                double dDur = d.Slab->DurationsPtr[i];
+                if (Hint.Likely(rem < dDur))
                 {
-                    d.DestTimesPtr[i] = curTime;
-                    var ease = (Ease)d.UniformEase;
-                    progress = ease == Ease.Linear ? tf : EaseUtility.Evaluate(tf, ease);
-                    return true;
+                    float tf = math.min((float)rem * d.Slab->InvDurationsPtr[i], 1f);
+                    if (d.FastMode == 2)
+                    {
+                        d.DestTimesPtr[i] = curTime;
+                        var ease = (Ease)d.Slab->EasesPtr[i];
+                        progress = ease == Ease.Linear ? tf : EaseUtility.Evaluate(tf, ease);
+                        return true;
+                    }
+                    var c = d.Slab->ColdCorePtr + i;
+                    if (Hint.Likely(c->LoopType != LoopType.Incremental))
+                    {
+                        d.DestTimesPtr[i] = curTime;
+                        progress = EvalSteadySingleCore(c, tf);
+                        return true;
+                    }
                 }
-                var c = d.Slab->ColdCorePtr + i;
-                if (Hint.Likely(c->LoopType != LoopType.Incremental))
-                {
-                    d.DestTimesPtr[i] = curTime;
-                    progress = EvalSteadySingleCore(c, tf);
-                    return true;
-                }
+            }
+            else
+            {
+                curTime = 0.0;
             }
             progress = 0f;
             return false;
@@ -291,6 +316,7 @@ namespace LitMotion
             double* loopStarts,
             float* durations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double deltaTime,
             byte hasColdManaged,
@@ -310,14 +336,11 @@ namespace LitMotion
             if (Hint.Likely(rem >= 0.0 && rem < dDur && (uint)prevLoops < LoopFastLimit(c->Loops)))
             {
                 c->Status = MotionStatus.Playing;
-                if (oldStatus != MotionStatus.Playing)
-                {
-                    flags |= FlagDirtySteady;
-                }
+                statusPtr[i] = (byte)MotionStatus.Playing;
                 return;
             }
 
-            StepFastStatusOnlyBoundary(loopStarts, durations, cores, i, currentTime, hasColdManaged, ref flags);
+            StepFastStatusOnlyBoundary(loopStarts, durations, cores, statusPtr, i, currentTime, hasColdManaged, ref flags);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -325,12 +348,12 @@ namespace LitMotion
             double* loopStarts,
             float* durations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double currentTime,
             byte hasColdManaged,
             ref uint flags)
         {
-            flags |= FlagDirtySteady;
             var c = cores + i;
             ushort prevLoops = c->PrevCompletedLoops;
             double delay = c->Delay;
@@ -344,12 +367,12 @@ namespace LitMotion
                 loopStarts[i] = delay;
                 if (loops == 0)
                 {
-                    c->Status = MotionStatus.Completed;
+                    c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                     flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                 }
                 else
                 {
-                    c->Status = MotionStatus.Delayed;
+                    c->Status = MotionStatus.Delayed; statusPtr[i] = (byte)MotionStatus.Delayed;
                     flags |= FlagHasCallbacks;
                 }
                 return;
@@ -361,12 +384,12 @@ namespace LitMotion
                 loopStarts[i] = delay;
                 if (loops == 0)
                 {
-                    c->Status = MotionStatus.Completed;
+                    c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                     flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                 }
                 else
                 {
-                    c->Status = MotionStatus.Playing;
+                    c->Status = MotionStatus.Playing; statusPtr[i] = (byte)MotionStatus.Playing;
                 }
                 return;
             }
@@ -391,12 +414,12 @@ namespace LitMotion
 
             if (loops >= 0 && clampedLoops >= loops)
             {
-                c->Status = MotionStatus.Completed;
+                c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                 flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                 return;
             }
 
-            c->Status = MotionStatus.Playing;
+            c->Status = MotionStatus.Playing; statusPtr[i] = (byte)MotionStatus.Playing;
             if (hasColdManaged != 0 && storedLoops > prevLoops)
             {
                 flags |= FlagHasCallbacks;
@@ -411,6 +434,7 @@ namespace LitMotion
             float* durations,
             float* invDurations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double deltaTime,
             byte hasColdManaged,
@@ -431,14 +455,11 @@ namespace LitMotion
             if (Hint.Likely(rem >= 0.0 && rem < dDur && (uint)prevLoops < LoopFastLimit(c->Loops)))
             {
                 c->Status = MotionStatus.Playing;
-                if (oldStatus != MotionStatus.Playing)
-                {
-                    flags |= FlagDirtySteady;
-                }
+                statusPtr[i] = (byte)MotionStatus.Playing;
                 return math.min((float)rem * invDurations[i], 1f);
             }
 
-            return StepFastRestartBoundary(loopStarts, durations, cores, i, currentTime, hasColdManaged, ref flags);
+            return StepFastRestartBoundary(loopStarts, durations, cores, statusPtr, i, currentTime, hasColdManaged, ref flags);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -446,12 +467,12 @@ namespace LitMotion
             double* loopStarts,
             float* durations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double currentTime,
             byte hasColdManaged,
             ref uint flags)
         {
-            flags |= FlagDirtySteady;
             var c = cores + i;
             ushort prevLoops = c->PrevCompletedLoops;
             double delay = c->Delay;
@@ -465,11 +486,11 @@ namespace LitMotion
                 loopStarts[i] = delay;
                 if (loops == 0)
                 {
-                    c->Status = MotionStatus.Completed;
+                    c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                     flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                     return 1f;
                 }
-                c->Status = MotionStatus.Delayed;
+                c->Status = MotionStatus.Delayed; statusPtr[i] = (byte)MotionStatus.Delayed;
                 flags |= FlagHasCallbacks;
                 return 0f;
             }
@@ -480,11 +501,11 @@ namespace LitMotion
                 loopStarts[i] = delay;
                 if (loops == 0)
                 {
-                    c->Status = MotionStatus.Completed;
+                    c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                     flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                     return 1f;
                 }
-                c->Status = MotionStatus.Playing;
+                c->Status = MotionStatus.Playing; statusPtr[i] = (byte)MotionStatus.Playing;
                 return math.min((float)(timeSinceStart / dDur), 1f);
             }
 
@@ -510,12 +531,12 @@ namespace LitMotion
 
             if (loops >= 0 && clampedLoops >= loops)
             {
-                c->Status = MotionStatus.Completed;
+                c->Status = MotionStatus.Completed; statusPtr[i] = (byte)MotionStatus.Completed;
                 flags |= c->IsPreserved ? FlagHasCallbacks : (FlagHasCallbacks | FlagHasCompleted);
                 return 1f;
             }
 
-            c->Status = MotionStatus.Playing;
+            c->Status = MotionStatus.Playing; statusPtr[i] = (byte)MotionStatus.Playing;
             if (hasColdManaged != 0 && storedLoops > prevLoops)
             {
                 flags |= FlagHasCallbacks;
@@ -531,13 +552,14 @@ namespace LitMotion
             float* durations,
             float* invDurations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double deltaTime,
             byte hasColdManaged,
             ref uint flags,
             out double currentTime)
         {
-            float t = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, i, deltaTime, hasColdManaged, ref flags, out currentTime);
+            float t = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, deltaTime, hasColdManaged, ref flags, out currentTime);
             var ease = (Ease)cores[i].EaseByte;
             return ease == Ease.Linear ? t : EaseUtility.Evaluate(t, ease);
         }
@@ -550,6 +572,7 @@ namespace LitMotion
             float* durations,
             float* invDurations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double deltaTime,
             byte hasColdManaged,
@@ -571,15 +594,12 @@ namespace LitMotion
             if (Hint.Likely(rem >= 0.0 && rem < dDur && (uint)prevLoops < LoopFastLimit(c->Loops) && loopType != LoopType.Incremental))
             {
                 c->Status = MotionStatus.Playing;
-                if (oldStatus != MotionStatus.Playing)
-                {
-                    flags |= FlagDirtySteady;
-                }
+                statusPtr[i] = (byte)MotionStatus.Playing;
                 float tf = math.min((float)rem * invDurations[i], 1f);
                 return EvalSteadySingleCore(c, tf);
             }
 
-            return StepFastAnyBoundary(dstTimes, loopStarts, durations, invDurations, cores, i, currentTime, hasColdManaged, ref flags);
+            return StepFastAnyBoundary(dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, currentTime, hasColdManaged, ref flags);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -589,15 +609,16 @@ namespace LitMotion
             float* durations,
             float* invDurations,
             MotionColdCore* cores,
+            byte* statusPtr,
             int i,
             double currentTime,
             byte hasColdManaged,
             ref uint flags)
         {
-            flags |= FlagDirtySteady;
             var c = cores + i;
             c->Update(currentTime, ref dstTimes[i], ref loopStarts[i], durations[i], invDurations[i], null, i, out var progress);
             var newStatus = c->Status;
+            statusPtr[i] = (byte)newStatus;
             if (newStatus != MotionStatus.Playing || (hasColdManaged != 0 && c->CompletedLoops > c->PrevCompletedLoops))
             {
                 flags |= (newStatus == MotionStatus.Completed && !c->IsPreserved)
@@ -617,7 +638,8 @@ namespace LitMotion
             out double currentTime)
         {
             var c = d.Slab->ColdCorePtr + i;
-            var status = c->Status;
+            byte* statusPtr = d.Slab->StatusPtr;
+            var status = (MotionStatus)statusPtr[i];
 
             if (Hint.Likely(status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing) ||
                 Hint.Unlikely(c->IsPreserved && status is MotionStatus.Completed))
@@ -639,6 +661,7 @@ namespace LitMotion
                 c->Update(currentTime, ref d.DestTimesPtr[i], ref d.Slab->LoopStartsPtr[i], d.Slab->DurationsPtr[i], d.Slab->InvDurationsPtr[i], d.CurvesPtr, i, out progress);
 
                 var newStatus = c->Status;
+                statusPtr[i] = (byte)newStatus;
                 if (Hint.Unlikely(newStatus != MotionStatus.Playing || (d.HasColdManaged != 0 && c->CompletedLoops > c->PrevCompletedLoops)))
                 {
                     flags |= (newStatus == MotionStatus.Completed && !c->IsPreserved)
@@ -653,7 +676,7 @@ namespace LitMotion
             if ((!c->IsPreserved && status is MotionStatus.Completed) || status is MotionStatus.Canceled)
             {
                 d.CompletedPtr[compCount++] = i;
-                c->Status = MotionStatus.Disposed;
+                c->Status = MotionStatus.Disposed; statusPtr[i] = (byte)MotionStatus.Disposed;
             }
 
             progress = 0f;
@@ -690,7 +713,7 @@ namespace LitMotion
             int start = d->StartIndex;
             int end = d->EndIndex;
             int compCount = 0;
-            uint localFlags = FlagDirtySteady;
+            uint localFlags = 0u;
 
             for (int i = start; i < end; i++)
             {
@@ -767,6 +790,7 @@ namespace LitMotion
             double* loopStarts = d.Slab->LoopStartsPtr;
             float* durations = d.Slab->DurationsPtr;
             var cores = d.Slab->ColdCorePtr;
+            byte* statusPtr = d.Slab->StatusPtr;
 
             if (d.FastMode != 0)
             {
@@ -783,7 +807,7 @@ namespace LitMotion
                         double4 dur0 = new double4(*(float4*)(durations + i));
                         double4 dur1 = new double4(*(float4*)(durations + i + 4));
 
-                        if (Hint.Likely(math.all((r0 < dur0) & (r1 < dur1))))
+                        if (Hint.Likely(*(ulong*)(statusPtr + i) == Playing8 && math.all((r0 < dur0) & (r1 < dur1))))
                         {
                             *(double4*)(dstTimes + i) = t0;
                             *(double4*)(dstTimes + i + 4) = t1;
@@ -793,7 +817,7 @@ namespace LitMotion
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             for (int k = 0; k < 8; k++)
                             {
-                                StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, i + k, dt, hasCold, ref localFlags);
+                                StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, statusPtr, i + k, dt, hasCold, ref localFlags);
                             }
                         }
                     }
@@ -803,7 +827,7 @@ namespace LitMotion
                         double4 t0 = *(double4*)(srcTimes + i) + dt4;
                         double4 r0 = t0 - *(double4*)(loopStarts + i);
                         double4 dur0 = new double4(*(float4*)(durations + i));
-                        if (Hint.Likely(math.all(r0 < dur0)))
+                        if (Hint.Likely(*(uint*)(statusPtr + i) == Playing4 && math.all(r0 < dur0)))
                         {
                             *(double4*)(dstTimes + i) = t0;
                         }
@@ -812,7 +836,7 @@ namespace LitMotion
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             for (int k = 0; k < 4; k++)
                             {
-                                StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, i + k, dt, hasCold, ref localFlags);
+                                StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, statusPtr, i + k, dt, hasCold, ref localFlags);
                             }
                         }
                         i += 4;
@@ -821,14 +845,14 @@ namespace LitMotion
                     for (; i < end; i++)
                     {
                         double t = srcTimes[i] + dt;
-                        if (Hint.Likely(t - loopStarts[i] < (double)durations[i]))
+                        if (Hint.Likely(statusPtr[i] == (byte)MotionStatus.Playing && t - loopStarts[i] < (double)durations[i]))
                         {
                             dstTimes[i] = t;
                         }
                         else
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
-                            StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, i, dt, hasCold, ref localFlags);
+                            StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, statusPtr, i, dt, hasCold, ref localFlags);
                         }
                     }
 
@@ -839,14 +863,13 @@ namespace LitMotion
 
                 for (; i < end; i++)
                 {
-                    StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, i, dt, hasCold, ref localFlags);
+                    StepFastStatusOnlySync(srcTimes, dstTimes, loopStarts, durations, cores, statusPtr, i, dt, hasCold, ref localFlags);
                 }
                 d.CompletedCount = 0;
                 d.Flags = localFlags;
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             double udt = d.UnscaledDeltaTime;
             double rdt = d.RealDeltaTime;
             int* completedPtr = d.CompletedPtr;
@@ -875,6 +898,7 @@ namespace LitMotion
                     c->UpdateStatusOnly(currentTime, ref dstTimes[i], ref loopStarts[i], durations[i]);
 
                     var newStatus = c->Status;
+                    statusPtr[i] = (byte)newStatus;
                     if (Hint.Unlikely(newStatus != MotionStatus.Playing || (hasCold != 0 && c->CompletedLoops > c->PrevCompletedLoops)))
                     {
                         localFlags |= (newStatus == MotionStatus.Completed && !c->IsPreserved)
@@ -888,7 +912,7 @@ namespace LitMotion
                     if ((!c->IsPreserved && status is MotionStatus.Completed) || status is MotionStatus.Canceled)
                     {
                         completedPtr[compCount++] = i;
-                        c->Status = MotionStatus.Disposed;
+                        c->Status = MotionStatus.Disposed; statusPtr[i] = (byte)MotionStatus.Disposed;
                     }
                 }
             }
@@ -909,6 +933,7 @@ namespace LitMotion
             float* durations = d.Slab->DurationsPtr;
             float* invDurations = d.Slab->InvDurationsPtr;
             var cores = d.Slab->ColdCorePtr;
+            byte* statusPtr = d.Slab->StatusPtr;
             int i = d.StartIndex;
             int end = d.EndIndex;
             double dt = d.DeltaTime;
@@ -923,11 +948,13 @@ namespace LitMotion
                     double4 dt4 = new double4(dt);
                     if (fastMode == 2)
                     {
-                        var ease = (Ease)d.UniformEase;
+                        byte* easesPtr = d.Slab->EasesPtr;
+                        const ulong OutQuad8 = (ulong)Ease.OutQuad * 0x0101010101010101UL;
                         int limit8 = end - 7;
-                        if (ease == Ease.OutQuad)
+                        for (; i < limit8; i += 8)
                         {
-                            for (; i < limit8; i += 8)
+                            ulong e8 = *(ulong*)(easesPtr + i);
+                            if (e8 == 0UL)
                             {
                                 double4 t0 = *(double4*)(srcTimes + i) + dt4;
                                 double4 t1 = *(double4*)(srcTimes + i + 4) + dt4;
@@ -936,7 +963,36 @@ namespace LitMotion
                                 double4 dur0 = new double4(*(float4*)(durations + i));
                                 double4 dur1 = new double4(*(float4*)(durations + i + 4));
 
-                                if (Hint.Likely(math.all((r0 < dur0) & (r1 < dur1))))
+                                if (Hint.Likely(*(ulong*)(statusPtr + i) == Playing8 && math.all((r0 < dur0) & (r1 < dur1))))
+                                {
+                                    *(double4*)(dstTimes + i) = t0;
+                                    *(double4*)(dstTimes + i + 4) = t1;
+                                    float4 p0 = math.min((float4)r0 * *(float4*)(invDurations + i), 1f);
+                                    float4 p1 = math.min((float4)r1 * *(float4*)(invDurations + i + 4), 1f);
+                                    *(float4*)(dst + i) = math.lerp(*(float4*)(startVals + i), *(float4*)(endVals + i), p0);
+                                    *(float4*)(dst + i + 4) = math.lerp(*(float4*)(startVals + i + 4), *(float4*)(endVals + i + 4), p1);
+                                }
+                                else
+                                {
+                                    if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
+                                    for (int k = 0; k < 8; k++)
+                                    {
+                                        int idx = i + k;
+                                        float p = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, idx, dt, hasCold, ref localFlags, out _);
+                                        dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
+                                    }
+                                }
+                            }
+                            else if (e8 == OutQuad8)
+                            {
+                                double4 t0 = *(double4*)(srcTimes + i) + dt4;
+                                double4 t1 = *(double4*)(srcTimes + i + 4) + dt4;
+                                double4 r0 = t0 - *(double4*)(loopStarts + i);
+                                double4 r1 = t1 - *(double4*)(loopStarts + i + 4);
+                                double4 dur0 = new double4(*(float4*)(durations + i));
+                                double4 dur1 = new double4(*(float4*)(durations + i + 4));
+
+                                if (Hint.Likely(*(ulong*)(statusPtr + i) == Playing8 && math.all((r0 < dur0) & (r1 < dur1))))
                                 {
                                     *(double4*)(dstTimes + i) = t0;
                                     *(double4*)(dstTimes + i + 4) = t1;
@@ -955,43 +1011,15 @@ namespace LitMotion
                                     for (int k = 0; k < 8; k++)
                                     {
                                         int idx = i + k;
-                                        float t = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, idx, dt, hasCold, ref localFlags, out _);
+                                        float t = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, idx, dt, hasCold, ref localFlags, out _);
                                         float u = 1f - t;
                                         dst[idx] = math.lerp(startVals[idx], endVals[idx], 1f - u * u);
                                     }
                                 }
                             }
-                        }
-                        else if (ease == Ease.Linear)
-                        {
-                            for (; i < limit8; i += 8)
+                            else
                             {
-                                double4 t0 = *(double4*)(srcTimes + i) + dt4;
-                                double4 t1 = *(double4*)(srcTimes + i + 4) + dt4;
-                                double4 r0 = t0 - *(double4*)(loopStarts + i);
-                                double4 r1 = t1 - *(double4*)(loopStarts + i + 4);
-                                double4 dur0 = new double4(*(float4*)(durations + i));
-                                double4 dur1 = new double4(*(float4*)(durations + i + 4));
-
-                                if (Hint.Likely(math.all((r0 < dur0) & (r1 < dur1))))
-                                {
-                                    *(double4*)(dstTimes + i) = t0;
-                                    *(double4*)(dstTimes + i + 4) = t1;
-                                    float4 p0 = math.min((float4)r0 * *(float4*)(invDurations + i), 1f);
-                                    float4 p1 = math.min((float4)r1 * *(float4*)(invDurations + i + 4), 1f);
-                                    *(float4*)(dst + i) = math.lerp(*(float4*)(startVals + i), *(float4*)(endVals + i), p0);
-                                    *(float4*)(dst + i + 4) = math.lerp(*(float4*)(startVals + i + 4), *(float4*)(endVals + i + 4), p1);
-                                }
-                                else
-                                {
-                                    if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
-                                    for (int k = 0; k < 8; k++)
-                                    {
-                                        int idx = i + k;
-                                        float p = StepFastRestartTSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, idx, dt, hasCold, ref localFlags, out _);
-                                        dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
-                                    }
-                                }
+                                break;
                             }
                         }
                     }
@@ -1009,8 +1037,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1026,8 +1054,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = math.lerp(startVals[i], endVals[i], p);
                         }
                     }
@@ -1040,8 +1068,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(srcTimes, dstTimes, loopStarts, durations, invDurations, cores, statusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = math.lerp(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1049,7 +1077,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1093,8 +1120,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1110,8 +1137,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = math.lerp(startVals[i], endVals[i], p);
                         }
                     }
@@ -1124,8 +1151,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = math.lerp(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1133,7 +1160,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1181,8 +1207,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dst[idx] = default(IntMotionAdapter).Evaluate(ref startVals[idx], ref endVals[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -1198,8 +1224,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dst[i] = default(IntMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -1212,8 +1238,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dst[i] = default(IntMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -1221,7 +1247,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1269,8 +1294,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dst[idx] = default(LongMotionAdapter).Evaluate(ref startVals[idx], ref endVals[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -1286,8 +1311,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dst[i] = default(LongMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -1300,8 +1325,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dst[i] = default(LongMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -1309,7 +1334,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1354,8 +1378,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1371,8 +1395,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = math.lerp(startVals[i], endVals[i], p);
                         }
                     }
@@ -1385,8 +1409,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = math.lerp(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1394,7 +1418,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1441,8 +1464,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1458,8 +1481,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = math.lerp(startVals[i], endVals[i], p);
                         }
                     }
@@ -1472,8 +1495,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = math.lerp(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1481,7 +1504,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1528,8 +1550,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = math.lerp(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1545,8 +1567,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = math.lerp(startVals[i], endVals[i], p);
                         }
                     }
@@ -1559,8 +1581,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = math.lerp(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1568,7 +1590,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1624,8 +1645,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out _);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out _);
                                 dst[idx] = NlerpQuat(startVals[idx], endVals[idx], p);
                             }
                         }
@@ -1641,8 +1662,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                             dst[i] = NlerpQuat(startVals[i], endVals[i], p);
                         }
                     }
@@ -1655,8 +1676,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out _);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out _);
                     dst[i] = NlerpQuat(startVals[i], endVals[i], p);
                 }
                 d.CompletedCount = 0;
@@ -1664,7 +1685,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1727,8 +1747,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dst[idx] = default(FloatPunchMotionAdapter).Evaluate(ref startVals[idx], ref endVals[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -1744,8 +1764,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dst[i] = default(FloatPunchMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -1758,8 +1778,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dst[i] = default(FloatPunchMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -1767,7 +1787,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1823,8 +1842,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dst[idx] = default(Vector2PunchMotionAdapter).Evaluate(ref startVals[idx], ref endVals[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -1840,8 +1859,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dst[i] = default(Vector2PunchMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -1854,8 +1873,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dst[i] = default(Vector2PunchMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -1863,7 +1882,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -1926,8 +1944,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dv[idx] = default(Vector3PunchMotionAdapter).Evaluate(ref sv[idx], ref ev[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -1946,8 +1964,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dv2[i] = default(Vector3PunchMotionAdapter).Evaluate(ref sv2[i], ref ev2[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -1963,8 +1981,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dv3[i] = default(Vector3PunchMotionAdapter).Evaluate(ref sv3[i], ref ev3[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -1972,7 +1990,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             var svFull = (Vector3*)startVals;
             var evFull = (Vector3*)endVals;
@@ -2060,8 +2077,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dst[idx] = default(FloatShakeMotionAdapter).Evaluate(ref startVals[idx], ref endVals[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -2077,8 +2094,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dst[i] = default(FloatShakeMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -2091,8 +2108,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dst[i] = default(FloatShakeMotionAdapter).Evaluate(ref startVals[i], ref endVals[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -2100,7 +2117,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -2165,8 +2181,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dv[idx] = default(Vector2ShakeMotionAdapter).Evaluate(ref sv[idx], ref ev[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -2185,8 +2201,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dv2[i] = default(Vector2ShakeMotionAdapter).Evaluate(ref sv2[i], ref ev2[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -2202,8 +2218,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dv3[i] = default(Vector2ShakeMotionAdapter).Evaluate(ref sv3[i], ref ev3[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -2211,7 +2227,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             var svFull = (Vector2*)startVals;
             var evFull = (Vector2*)endVals;
@@ -2279,8 +2294,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 dv[idx] = default(Vector3ShakeMotionAdapter).Evaluate(ref sv[idx], ref ev[idx], ref opts[idx], new MotionEvaluationContext { Progress = p, Time = ct });
                             }
                         }
@@ -2299,8 +2314,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             dv2[i] = default(Vector3ShakeMotionAdapter).Evaluate(ref sv2[i], ref ev2[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                         }
                     }
@@ -2316,8 +2331,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     dv3[i] = default(Vector3ShakeMotionAdapter).Evaluate(ref sv3[i], ref ev3[i], ref opts[i], new MotionEvaluationContext { Progress = p, Time = ct });
                 }
                 d.CompletedCount = 0;
@@ -2325,7 +2340,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             var svFull = (Vector3*)startVals;
             var evFull = (Vector3*)endVals;
@@ -2427,8 +2441,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 EvalString32(ref startVals[idx], ref endVals[idx], ref opts[idx], p, ct, fastAscii, ref dst[idx]);
                             }
                         }
@@ -2444,8 +2458,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             EvalString32(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                         }
                     }
@@ -2458,8 +2472,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     EvalString32(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                 }
                 d.CompletedCount = 0;
@@ -2467,7 +2481,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -2516,8 +2529,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 EvalString64(ref startVals[idx], ref endVals[idx], ref opts[idx], p, ct, fastAscii, ref dst[idx]);
                             }
                         }
@@ -2533,8 +2546,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             EvalString64(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                         }
                     }
@@ -2547,8 +2560,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     EvalString64(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                 }
                 d.CompletedCount = 0;
@@ -2556,7 +2569,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -2605,8 +2617,8 @@ namespace LitMotion
                             {
                                 int idx = i + k;
                                 float p = fastMode == 2
-                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out var ct)
-                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, idx, dt, hasCold, ref localFlags, out ct);
+                                    ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out var ct)
+                                    : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, idx, dt, hasCold, ref localFlags, out ct);
                                 EvalString128(ref startVals[idx], ref endVals[idx], ref opts[idx], p, ct, fastAscii, ref dst[idx]);
                             }
                         }
@@ -2622,8 +2634,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             EvalString128(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                         }
                     }
@@ -2636,8 +2648,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     EvalString128(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                 }
                 d.CompletedCount = 0;
@@ -2645,7 +2657,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -2687,8 +2698,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             EvalString512(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                         }
                     }
@@ -2701,8 +2712,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     EvalString512(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                 }
                 d.CompletedCount = 0;
@@ -2710,7 +2721,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {
@@ -2752,8 +2762,8 @@ namespace LitMotion
                         {
                             if (d.Speculative != 0) { d.SpeculativeClean = 0; return; }
                             p = fastMode == 2
-                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct)
-                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                                ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct)
+                                : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                             EvalString4096(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                         }
                     }
@@ -2766,8 +2776,8 @@ namespace LitMotion
                 for (; i < end; i++)
                 {
                     float p = fastMode == 2
-                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out var ct)
-                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, i, dt, hasCold, ref localFlags, out ct);
+                        ? StepFastRestartEasedSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out var ct)
+                        : StepFastAnyCoreSync(d.Slab->TimesPtr, d.DestTimesPtr, d.Slab->LoopStartsPtr, d.Slab->DurationsPtr, d.Slab->InvDurationsPtr, d.Slab->ColdCorePtr, d.Slab->StatusPtr, i, dt, hasCold, ref localFlags, out ct);
                     EvalString4096(ref startVals[i], ref endVals[i], ref opts[i], p, ct, fastAscii, ref dst[i]);
                 }
                 d.CompletedCount = 0;
@@ -2775,7 +2785,6 @@ namespace LitMotion
                 return;
             }
 
-            localFlags = FlagDirtySteady;
             int compCount = 0;
             for (; i < end; i++)
             {

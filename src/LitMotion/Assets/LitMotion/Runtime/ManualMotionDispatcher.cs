@@ -62,7 +62,7 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            return dispatcher.GetOrCreateRunner<TValue, TOptions, TAdapter>().Storage.Create(ref builder);
+            return dispatcher.GetOrCreateStorage<TValue, TOptions, TAdapter>().Create(ref builder);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -71,7 +71,16 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            return dispatcher.GetOrCreateRunner<TValue, TOptions, TAdapter>().Storage.CreateBind1(ref builder, state, action);
+            return dispatcher.GetOrCreateStorage<TValue, TOptions, TAdapter>().CreateBind1(ref builder, state, action);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal MotionHandle ScheduleTransform<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder, UnityEngine.Transform transform, byte targetKind)
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            return dispatcher.GetOrCreateStorage<TValue, TOptions, TAdapter>().CreateTransform(ref builder, transform, targetKind);
         }
     }
 
@@ -96,7 +105,8 @@ namespace LitMotion
         public IMotionScheduler Scheduler => scheduler;
 
         readonly ManualMotionDispatcherScheduler scheduler;
-        UpdateRunnerBase[] runnersById = new UpdateRunnerBase[8];
+        MotionStorageBase[] storagesById = new MotionStorageBase[8];
+        FastListCore<MotionStorageBase> pendingStorages;
         FastListCore<UpdateRunnerBase> runnerList;
 
         public ManualMotionDispatcher()
@@ -115,7 +125,8 @@ namespace LitMotion
         {
             // MotionManager is auto-cleaned with the other static state, so the runners
             // held by the persistent singleton must be rebuilt for the new session.
-            Default.runnersById.AsSpan().Clear();
+            Default.storagesById.AsSpan().Clear();
+            Default.pendingStorages.Clear();
             Default.runnerList.Clear();
             Default.time = 0;
         }
@@ -144,7 +155,18 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            GetOrCreateRunner<TValue, TOptions, TAdapter>().Storage.EnsureCapacity(capacity);
+            GetOrCreateStorage<TValue, TOptions, TAdapter>().EnsureCapacity(capacity);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void MaterializePendingRunners()
+        {
+            var span = pendingStorages.AsSpan();
+            for (int i = 0; i < span.Length; i++)
+            {
+                runnerList.Add(span[i].CreateUpdateRunner());
+            }
+            pendingStorages.Clear();
         }
 
         /// <summary>
@@ -155,6 +177,11 @@ namespace LitMotion
         {
             var newTime = time + deltaTime;
             time = newTime;
+
+            if (pendingStorages.Length > 0)
+            {
+                MaterializePendingRunners();
+            }
 
             var count = runnerList.Length;
             if (count == 0) return;
@@ -168,6 +195,12 @@ namespace LitMotion
         /// </summary>
         public void Reset()
         {
+            var pSpan = pendingStorages.AsSpan();
+            for (int i = 0; i < pSpan.Length; i++)
+            {
+                pSpan[i].Reset();
+            }
+
             var span = runnerList.AsSpan();
             for (int i = 0; i < span.Length; i++)
             {
@@ -178,44 +211,42 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal UpdateRunner<TValue, TOptions, TAdapter> GetOrCreateRunner<TValue, TOptions, TAdapter>()
+        internal MotionStorage<TValue, TOptions, TAdapter> GetOrCreateStorage<TValue, TOptions, TAdapter>()
             where TValue : unmanaged
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
             int id = ManualRunnerTypeIndex<TValue, TOptions, TAdapter>.Index;
-            var arr = runnersById;
+            var arr = storagesById;
             if ((uint)id < (uint)arr.Length)
             {
-                var r = arr[id];
-                if (r != null)
+                var s = arr[id];
+                if (s != null)
                 {
-                    return UnsafeUtility.As<UpdateRunnerBase, UpdateRunner<TValue, TOptions, TAdapter>>(ref r);
+                    return UnsafeUtility.As<MotionStorageBase, MotionStorage<TValue, TOptions, TAdapter>>(ref s);
                 }
             }
-            return CreateRunner<TValue, TOptions, TAdapter>(id);
+            return CreateStorage<TValue, TOptions, TAdapter>(id);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        UpdateRunner<TValue, TOptions, TAdapter> CreateRunner<TValue, TOptions, TAdapter>(int id)
+        MotionStorage<TValue, TOptions, TAdapter> CreateStorage<TValue, TOptions, TAdapter>(int id)
             where TValue : unmanaged
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            if (id >= runnersById.Length)
+            if (id >= storagesById.Length)
             {
-                int newLen = runnersById.Length;
+                int newLen = storagesById.Length;
                 while (newLen <= id) newLen *= 2;
-                Array.Resize(ref runnersById, newLen);
+                Array.Resize(ref storagesById, newLen);
             }
 
             var storage = new MotionStorage<TValue, TOptions, TAdapter>(MotionManager.MotionTypeCount);
             MotionManager.Register(storage);
-
-            var runner = new UpdateRunner<TValue, TOptions, TAdapter>(storage, 0, 0, 0);
-            runnersById[id] = runner;
-            runnerList.Add(runner);
-            return runner;
+            storagesById[id] = storage;
+            pendingStorages.Add(storage);
+            return storage;
         }
     }
 }

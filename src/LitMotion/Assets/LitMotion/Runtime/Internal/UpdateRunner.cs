@@ -93,7 +93,7 @@ namespace LitMotion
         static int batchItemsCap;
         static byte* scratchPtr;
         static long scratchCapBytes;
-        static UpdateRunnerBase[] activeRunnersCache;
+        static UpdateRunnerBase[] activeRunners;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static long Align64(long x) => (x + 63L) & ~63L;
@@ -173,10 +173,10 @@ namespace LitMotion
                 UpdateRunnerNativeMemory.Register(new ScratchCleanup());
             }
 
-            if (activeRunnersCache == null || activeRunnersCache.Length < maxRunners)
+            if (activeRunners == null || activeRunners.Length < maxRunners)
             {
                 int cap = math.max(32, math.ceilpow2(maxRunners));
-                activeRunnersCache = new UpdateRunnerBase[cap];
+                activeRunners = new UpdateRunnerBase[cap];
             }
 
             if (batchItemsCap < maxRunners)
@@ -211,7 +211,7 @@ namespace LitMotion
                 EnsureBatchBuffers(maxActive, 65536L);
             }
 
-            var runnerRefs = activeRunnersCache;
+            var runnerRefs = activeRunners;
             var items = batchItemsPtr;
             long cursorOffset = 0;
             int batchLen = 0;
@@ -269,8 +269,6 @@ namespace LitMotion
                         d->EndIndex = c;
                         d->AdapterKind = kind;
                         d->FastMode = fastMode;
-                        d->UniformEase = s.uniformEase;
-                        d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
                         d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
                         d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
                         d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
@@ -287,7 +285,7 @@ namespace LitMotion
                 else
                 {
                     double dt = time - r.prevTime;
-                    if (kind != 0 && c < effThreshold && fastMode != 0 && s.isSteadyPlaying && s.nonUnitSpeedCount == 0 && dt >= 0.0)
+                    if (kind != 0 && c < effThreshold && fastMode != 0 && s.statusPtr[0] == (byte)MotionStatus.Playing && s.nonUnitSpeedCount == 0 && dt >= 0.0)
                     {
                         long timesLen = Align64((long)c * sizeof(double));
                         long outLen = hasCb ? Align64((long)c * r.valueSize) : 0;
@@ -313,8 +311,6 @@ namespace LitMotion
                         d->EndIndex = c;
                         d->AdapterKind = kind;
                         d->FastMode = fastMode;
-                        d->UniformEase = s.uniformEase;
-                        d->SteadyPlaying = 1;
                         d->NonUnitSpeed = 0;
                         d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
                         d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
@@ -415,7 +411,7 @@ namespace LitMotion
     internal static partial class UpdateRunnerNativeMemory
     {
         static bool isInitialized;
-        static readonly Stack<IDisposable> disposables = new();
+        static Stack<IDisposable> disposables;
 
         public static void Register(IDisposable disposable)
         {
@@ -432,7 +428,7 @@ namespace LitMotion
 #endif
                 isInitialized = true;
             }
-            disposables.Push(disposable);
+            (disposables ??= new()).Push(disposable);
         }
 
 #if UNITY_7000_0_OR_NEWER
@@ -440,6 +436,7 @@ namespace LitMotion
 #endif
         static void DisposeAll()
         {
+            if (disposables == null) return;
             while (disposables.TryPop(out var d))
             {
                 d.Dispose();
@@ -457,38 +454,13 @@ namespace LitMotion
         const int StackAllocCompletedLimit = 512;
         const int MaxPipelineSlices = 8;
 
-        internal static short ResolveAdapterKind()
-        {
-            var t = typeof(TAdapter);
-            if (t == typeof(FloatMotionAdapter)) return 1;
-            if (t == typeof(DoubleMotionAdapter)) return 2;
-            if (t == typeof(IntMotionAdapter)) return 3;
-            if (t == typeof(LongMotionAdapter)) return 4;
-            if (t == typeof(Vector2MotionAdapter)) return 5;
-            if (t == typeof(Vector3MotionAdapter)) return 6;
-            if (t == typeof(Vector4MotionAdapter) || t == typeof(ColorMotionAdapter) || t == typeof(RectMotionAdapter)) return 7;
-            if (t == typeof(QuaternionMotionAdapter)) return 8;
-            if (t == typeof(FloatPunchMotionAdapter)) return 9;
-            if (t == typeof(Vector2PunchMotionAdapter)) return 10;
-            if (t == typeof(Vector3PunchMotionAdapter)) return 11;
-            if (t == typeof(FloatShakeMotionAdapter)) return 12;
-            if (t == typeof(Vector2ShakeMotionAdapter)) return 13;
-            if (t == typeof(Vector3ShakeMotionAdapter)) return 14;
-            if (t == typeof(FixedString32BytesMotionAdapter)) return 15;
-            if (t == typeof(FixedString64BytesMotionAdapter)) return 16;
-            if (t == typeof(FixedString128BytesMotionAdapter)) return 17;
-            if (t == typeof(FixedString512BytesMotionAdapter)) return 18;
-            if (t == typeof(FixedString4096BytesMotionAdapter)) return 19;
-            return 0;
-        }
-
         static int ResolveParallelThreshold(short kind)
         {
             return kind is >= 1 and <= 11 ? 16384 : 2048;
         }
 
         public UpdateRunner(MotionStorage<TValue, TOptions, TAdapter> storage, double time, double unscaledTime, double realtime)
-            : base(storage, ResolveAdapterKind(), sizeof(TValue), ResolveParallelThreshold(ResolveAdapterKind()), time, unscaledTime, realtime)
+            : base(storage, storage.adapterKind, sizeof(TValue), ResolveParallelThreshold(storage.adapterKind), time, unscaledTime, realtime)
         {
             this.storage = storage;
         }
@@ -601,8 +573,6 @@ namespace LitMotion
             d->DeltaTime = deltaTime;
             d->EndIndex = count;
             d->FastMode = fastMode;
-            d->UniformEase = s.uniformEase;
-            d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
             d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
             d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
             d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
@@ -613,9 +583,8 @@ namespace LitMotion
                 d->SkipOutput = 1;
                 BurstMotionKernels.Execute(d);
                 uint fl = d->Flags;
-                s.isSteadyPlaying = (fl & BurstMotionKernels.FlagDirtySteady) == 0;
 
-                if ((fl & ~BurstMotionKernels.FlagDirtySteady) != 0)
+                if (fl != 0)
                 {
                     if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                     if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
@@ -631,7 +600,6 @@ namespace LitMotion
                 d->SkipOutput = 0;
                 BurstMotionKernels.Execute(d);
                 uint fl = d->Flags;
-                s.isSteadyPlaying = (fl & BurstMotionKernels.FlagDirtySteady) == 0;
                 DispatchManagedCallbacks(s, outPtr, count, fl, true);
             }
         }
@@ -667,8 +635,6 @@ namespace LitMotion
             d->CompletedCount = 0;
             d->Flags = 0u;
             d->FastMode = fastMode;
-            d->UniformEase = s.uniformEase;
-            d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
             d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
             d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
             d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
@@ -683,7 +649,6 @@ namespace LitMotion
                 fl = d->Flags;
                 compCount = d->CompletedCount;
                 d->CompletedPtr = null;
-                s.isSteadyPlaying = false;
 
                 if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                 if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
@@ -714,7 +679,6 @@ namespace LitMotion
                 fl = d->Flags;
                 compCount = d->CompletedCount;
                 d->CompletedPtr = null;
-                s.isSteadyPlaying = fastMode != 0 && (fl & BurstMotionKernels.FlagDirtySteady) == 0;
                 if (compCount < count)
                 {
                     DispatchManagedCallbacks(s, outPtr, count, fl, hasBoundCallbacks);
@@ -732,11 +696,10 @@ namespace LitMotion
             var s = storage;
             int count = d.EndIndex;
             uint fl = d.Flags;
-            s.isSteadyPlaying = d.FastMode != 0 && (fl & BurstMotionKernels.FlagDirtySteady) == 0;
 
             if (d.SkipOutput != 0)
             {
-                if ((fl & ~BurstMotionKernels.FlagDirtySteady) != 0)
+                if (fl != 0)
                 {
                     if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                     if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
@@ -909,8 +872,6 @@ namespace LitMotion
                 baseData.OutputPtr = (byte*)outputPtr;
                 baseData.AdapterKind = adapterKind;
                 baseData.FastMode = fastMode;
-                baseData.UniformEase = s.uniformEase;
-                baseData.SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
                 baseData.NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
                 baseData.HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
                 baseData.FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
@@ -935,11 +896,10 @@ namespace LitMotion
                 chunkJob.Schedule(chunkCount, 1).Complete();
 
                 uint flags = (uint)(*parallelFlagsPtr);
-                s.isSteadyPlaying = (flags & BurstMotionKernels.FlagDirtySteady) == 0;
 
                 if (skipOutput != 0)
                 {
-                    if ((flags & ~BurstMotionKernels.FlagDirtySteady) != 0)
+                    if (flags != 0)
                     {
                         if ((flags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                         if ((flags & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
@@ -955,7 +915,6 @@ namespace LitMotion
                 return;
             }
 
-            s.isSteadyPlaying = false;
             fixed (AnimationCurveData* curvesPtr = s.curvesArray)
             {
                 var job = new MotionUpdateJob<TValue, TOptions, TAdapter>
@@ -965,6 +924,7 @@ namespace LitMotion
                     DurationsPtr = s.durationsPtr,
                     InvDurationsPtr = s.invDurationsPtr,
                     ColdCorePtr = s.coldCorePtr,
+                    StatusPtr = s.statusPtr,
                     StartValuesPtr = s.GetStartValuesPtr(),
                     EndValuesPtr = s.GetEndValuesPtr(),
                     OptionsPtr = s.GetOptionsPtr(),
@@ -1072,7 +1032,6 @@ namespace LitMotion
                     {
                         CompleteActivePipeline();
                         uint allFlags = (uint)(*parallelFlagsPtr);
-                        s.isSteadyPlaying = (allFlags & BurstMotionKernels.FlagDirtySteady) == 0;
                         if ((allFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                         InvokeCallbacks(s, outputPtr, sliceStart, totalCount);
                         return;
@@ -1094,9 +1053,7 @@ namespace LitMotion
 
                     if (!keepGoing)
                     {
-                        // Mid-slice stateVersion change or exception already completed pipeline & handled remainder!
                         uint allFlags = (uint)(*parallelFlagsPtr);
-                        s.isSteadyPlaying = false;
                         if ((allFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
                         return;
                     }
@@ -1105,7 +1062,6 @@ namespace LitMotion
                 }
 
                 uint finalFlags = (uint)(*parallelFlagsPtr);
-                s.isSteadyPlaying = (finalFlags & BurstMotionKernels.FlagDirtySteady) == 0;
                 if ((finalFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
             }
             finally
@@ -1119,131 +1075,213 @@ namespace LitMotion
 
         static bool InvokeSingleStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
         {
-            int idx = startIdx;
-            var fastCallbacks = s.fastCallbacks;
+            int pageBase = 0;
+            int k = 0;
+            var sPages = s.statePages;
+            var aPages = s.actionPages;
             int expectedVersion = s.stateVersion;
 
             try
             {
-                byte vk = s.valueKind;
-                if (vk != 0)
+                if (s.transformBindCount == s.updateActionCount)
                 {
-                    if (vk == 1)
+                    byte vk = s.valueKind;
+                    byte* btPtr = s.bindTargetsPtr;
+                    bool allBound = s.transformBindCount == totalCount;
+
+                    for (int cur = startIdx; cur < endIdx;)
                     {
-                        var posDel = s.knownDel0;
-                        var localPosDel = s.knownDel1;
-                        var scaleDel = s.knownDel2;
-                        var v3Ptr = (Vector3*)outputPtr;
+                        int p = cur >> MotionStorageBase.PageShift;
+                        pageBase = p << MotionStorageBase.PageShift;
+                        k = cur & MotionStorageBase.PageMask;
+                        int kLimit = endIdx - pageBase;
+                        if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
 
-                        for (; idx < endIdx; idx++)
+                        var sPage = sPages[p];
+                        var btBase = btPtr + pageBase;
+
+                        if (vk == 1)
                         {
-                            ref var cb = ref fastCallbacks[idx];
-                            var action = cb.Action;
-                            if (action != null)
+                            var v3Base = (Vector3*)outputPtr + pageBase;
+                            if (allBound)
                             {
-                                var state = cb.State;
-                                if (action == posDel)
+                                for (; k < kLimit; k++)
                                 {
-                                    UnsafeUtility.As<object, Transform>(ref state).position = v3Ptr[idx];
-                                }
-                                else if (action == localPosDel)
-                                {
-                                    UnsafeUtility.As<object, Transform>(ref state).localPosition = v3Ptr[idx];
-                                }
-                                else if (action == scaleDel)
-                                {
-                                    UnsafeUtility.As<object, Transform>(ref state).localScale = v3Ptr[idx];
-                                }
-                                else
-                                {
-                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
-                                }
+                                    byte bt = btBase[k];
+                                    var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                    if (bt == TransformBindTarget.Position) tr.position = v3Base[k];
+                                    else if (bt == TransformBindTarget.LocalPosition) tr.localPosition = v3Base[k];
+                                    else tr.localScale = v3Base[k];
 
-                                if (s.stateVersion != expectedVersion)
+                                    if (s.stateVersion != expectedVersion)
+                                    {
+                                        s.EnsurePipelineCompleted();
+                                        InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                        return false;
+                                    }
+                                }
+                            }
+                            else if (sPage != null)
+                            {
+                                for (; k < kLimit; k++)
                                 {
-                                    s.EnsurePipelineCompleted();
-                                    InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                                    return false;
+                                    byte bt = btBase[k];
+                                    if (bt != 0)
+                                    {
+                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                        if (bt == TransformBindTarget.Position) tr.position = v3Base[k];
+                                        else if (bt == TransformBindTarget.LocalPosition) tr.localPosition = v3Base[k];
+                                        else tr.localScale = v3Base[k];
+
+                                        if (s.stateVersion != expectedVersion)
+                                        {
+                                            s.EnsurePipelineCompleted();
+                                            InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                            return false;
+                                        }
+                                    }
                                 }
                             }
                         }
-                        return true;
-                    }
-
-                    var rotDel = s.knownDel0;
-                    var localRotDel = s.knownDel1;
-                    var qPtr = (Quaternion*)outputPtr;
-
-                    for (; idx < endIdx; idx++)
-                    {
-                        ref var cb = ref fastCallbacks[idx];
-                        var action = cb.Action;
-                        if (action != null)
+                        else
                         {
-                            var state = cb.State;
-                            if (action == rotDel)
+                            var qBase = (Quaternion*)outputPtr + pageBase;
+                            if (sPage != null)
                             {
-                                UnsafeUtility.As<object, Transform>(ref state).rotation = qPtr[idx];
-                            }
-                            else if (action == localRotDel)
-                            {
-                                UnsafeUtility.As<object, Transform>(ref state).localRotation = qPtr[idx];
-                            }
-                            else
-                            {
-                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
-                            }
+                                for (; k < kLimit; k++)
+                                {
+                                    byte bt = btBase[k];
+                                    if (bt != 0)
+                                    {
+                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                        if (bt == TransformBindTarget.Rotation) tr.rotation = qBase[k];
+                                        else tr.localRotation = qBase[k];
 
-                            if (s.stateVersion != expectedVersion)
-                            {
-                                s.EnsurePipelineCompleted();
-                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                                return false;
+                                        if (s.stateVersion != expectedVersion)
+                                        {
+                                            s.EnsurePipelineCompleted();
+                                            InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                            return false;
+                                        }
+                                    }
+                                }
                             }
                         }
+
+                        cur = pageBase + kLimit;
                     }
                     return true;
                 }
 
-                if (s.updateActionCount == totalCount)
+                if (s.transformBindCount == 0)
                 {
-                    for (; idx < endIdx; idx++)
+                    bool allBound = s.updateActionCount == totalCount;
+                    for (int cur = startIdx; cur < endIdx;)
                     {
-                        ref var cb = ref fastCallbacks[idx];
-                        var action = cb.Action;
-                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], cb.State);
-                        if (s.stateVersion != expectedVersion)
+                        int p = cur >> MotionStorageBase.PageShift;
+                        pageBase = p << MotionStorageBase.PageShift;
+                        k = cur & MotionStorageBase.PageMask;
+                        int kLimit = endIdx - pageBase;
+                        if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
+
+                        var aPage = p < aPages.Length ? aPages[p] : null;
+                        if (aPage != null)
                         {
-                            s.EnsurePipelineCompleted();
-                            InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                            return false;
-                        }
-                    }
-                }
-                else
-                {
-                    for (; idx < endIdx; idx++)
-                    {
-                        ref var cb = ref fastCallbacks[idx];
-                        var action = cb.Action;
-                        if (action != null)
-                        {
-                            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], cb.State);
-                            if (s.stateVersion != expectedVersion)
+                            var sPage = sPages[p];
+                            var outBase = outputPtr + pageBase;
+                            if (allBound)
                             {
-                                s.EnsurePipelineCompleted();
-                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                                return false;
+                                for (; k < kLimit; k++)
+                                {
+                                    var action = aPage[k];
+                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                    if (s.stateVersion != expectedVersion)
+                                    {
+                                        s.EnsurePipelineCompleted();
+                                        InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                        return false;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                for (; k < kLimit; k++)
+                                {
+                                    var action = aPage[k];
+                                    if (action != null)
+                                    {
+                                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                        if (s.stateVersion != expectedVersion)
+                                        {
+                                            s.EnsurePipelineCompleted();
+                                            InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                            return false;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        cur = pageBase + kLimit;
+                    }
+                    return true;
+                }
+
+                // Mixed Transform bindings and 1-state delegates in the same storage
+                byte* bindTargets = s.bindTargetsPtr;
+                for (int cur = startIdx; cur < endIdx;)
+                {
+                    int p = cur >> MotionStorageBase.PageShift;
+                    pageBase = p << MotionStorageBase.PageShift;
+                    k = cur & MotionStorageBase.PageMask;
+                    int kLimit = endIdx - pageBase;
+                    if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
+
+                    var sPage = sPages[p];
+                    var aPage = aPages != null && p < aPages.Length ? aPages[p] : null;
+                    var outBase = outputPtr + pageBase;
+                    var btBase = bindTargets + pageBase;
+
+                    if (sPage != null)
+                    {
+                        for (; k < kLimit; k++)
+                        {
+                            byte bt = btBase[k];
+                            if (bt != 0)
+                            {
+                                MotionCallbackInvoke.InvokeTransform(sPage[k], bt, in outBase[k]);
+                                if (s.stateVersion != expectedVersion)
+                                {
+                                    s.EnsurePipelineCompleted();
+                                    InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                    return false;
+                                }
+                            }
+                            else if (aPage != null)
+                            {
+                                var action = aPage[k];
+                                if (action != null)
+                                {
+                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                    if (s.stateVersion != expectedVersion)
+                                    {
+                                        s.EnsurePipelineCompleted();
+                                        InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                        return false;
+                                    }
+                                }
                             }
                         }
                     }
+
+                    cur = pageBase + kLimit;
                 }
                 return true;
             }
             catch (Exception ex)
             {
                 s.EnsurePipelineCompleted();
-                int nextIdx = HandlePlayingException(ex, s, idx);
+                int nextIdx = HandlePlayingException(ex, s, pageBase + k);
                 if (nextIdx < totalCount)
                 {
                     InvokeCallbacks(s, outputPtr, nextIdx, totalCount);
@@ -1254,49 +1292,67 @@ namespace LitMotion
 
         static bool InvokeZeroStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
         {
-            int idx = startIdx;
-            var fastCallbacks = s.fastCallbacks;
+            int pageBase = 0;
+            int k = 0;
+            var aPages = s.actionPages;
             int expectedVersion = s.stateVersion;
+            bool allBound = s.updateActionCount == totalCount;
 
             try
             {
-                if (s.updateActionCount == totalCount)
+                for (int cur = startIdx; cur < endIdx;)
                 {
-                    for (; idx < endIdx; idx++)
+                    int p = cur >> MotionStorageBase.PageShift;
+                    pageBase = p << MotionStorageBase.PageShift;
+                    k = cur & MotionStorageBase.PageMask;
+                    int kLimit = endIdx - pageBase;
+                    if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
+
+                    var aPage = aPages != null && p < aPages.Length ? aPages[p] : null;
+                    if (aPage != null)
                     {
-                        var action = fastCallbacks[idx].Action;
-                        UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
-                        if (s.stateVersion != expectedVersion)
+                        var outBase = outputPtr + pageBase;
+                        if (allBound)
                         {
-                            s.EnsurePipelineCompleted();
-                            InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                            return false;
-                        }
-                    }
-                }
-                else
-                {
-                    for (; idx < endIdx; idx++)
-                    {
-                        var action = fastCallbacks[idx].Action;
-                        if (action != null)
-                        {
-                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
-                            if (s.stateVersion != expectedVersion)
+                            for (; k < kLimit; k++)
                             {
-                                s.EnsurePipelineCompleted();
-                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                                return false;
+                                var action = aPage[k];
+                                UnsafeUtility.As<object, Action<TValue>>(ref action)(outBase[k]);
+                                if (s.stateVersion != expectedVersion)
+                                {
+                                    s.EnsurePipelineCompleted();
+                                    InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                    return false;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (; k < kLimit; k++)
+                            {
+                                var action = aPage[k];
+                                if (action != null)
+                                {
+                                    UnsafeUtility.As<object, Action<TValue>>(ref action)(outBase[k]);
+                                    if (s.stateVersion != expectedVersion)
+                                    {
+                                        s.EnsurePipelineCompleted();
+                                        InvokeCallbacks(s, outputPtr, pageBase + k + 1, totalCount);
+                                        return false;
+                                    }
+                                }
                             }
                         }
                     }
+
+                    cur = pageBase + kLimit;
                 }
                 return true;
             }
             catch (Exception ex)
             {
                 s.EnsurePipelineCompleted();
-                int nextIdx = HandlePlayingException(ex, s, idx);
+                int nextIdx = HandlePlayingException(ex, s, pageBase + k);
                 if (nextIdx < totalCount)
                 {
                     InvokeCallbacks(s, outputPtr, nextIdx, totalCount);
@@ -1308,37 +1364,19 @@ namespace LitMotion
         static bool InvokeMixedStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
         {
             int idx = startIdx;
-            var fastCallbacks = s.fastCallbacks;
             var managedDataArray = s.managedDataArray;
-            var noState = FastCallbackSentinels.NoState;
-            var multiState = FastCallbackSentinels.MultiState;
+            byte* btPtr = s.bindTargetsPtr;
             int expectedVersion = s.stateVersion;
 
             try
             {
                 for (; idx < endIdx; idx++)
                 {
-                    ref var cb = ref fastCallbacks[idx];
-                    var action = cb.Action;
-                    if (action != null)
+                    byte bt = btPtr[idx];
+                    var action = bt == 0 ? s.GetAction(idx) : null;
+                    if (bt != 0 || action != null)
                     {
-                        var state = cb.State;
-                        if (state != noState)
-                        {
-                            if (state != multiState)
-                            {
-                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
-                            }
-                            else
-                            {
-                                managedDataArray[idx].InvokeMultiState(action, in outputPtr[idx]);
-                            }
-                        }
-                        else
-                        {
-                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
-                        }
-
+                        MotionCallbackInvoke.InvokeGeneral(action, s.GetState(idx), bt, in outputPtr[idx], managedDataArray, idx);
                         if (s.stateVersion != expectedVersion)
                         {
                             s.EnsurePipelineCompleted();
@@ -1380,7 +1418,7 @@ namespace LitMotion
                 var c = s.coldCorePtr + i;
                 if (c->IsInSequence) continue;
 
-                var status = c->Status;
+                var status = (MotionStatus)s.statusPtr[i];
                 if (status is MotionStatus.Playing or MotionStatus.Completed or MotionStatus.Delayed)
                 {
                     ref var managedData = ref managedDataArray[i];
@@ -1390,7 +1428,7 @@ namespace LitMotion
                     }
 
                     c = s.coldCorePtr + i;
-                    if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
+                    if (status == MotionStatus.Completed && (MotionStatus)s.statusPtr[i] != c->PrevStatus)
                     {
                         managedData.InvokeOnComplete();
                     }
@@ -1427,15 +1465,15 @@ namespace LitMotion
                 var c = s.coldCorePtr + i;
                 if (c->IsInSequence) continue;
 
-                var status = c->Status;
+                var status = (MotionStatus)s.statusPtr[i];
                 if (status == MotionStatus.Playing)
                 {
-                    ref var cb = ref s.fastCallbacks[i];
-                    var action = cb.Action;
-                    if (action != null)
+                    byte bt = s.bindTargetsPtr[i];
+                    var action = bt == 0 ? s.GetAction(i) : null;
+                    if (bt != 0 || action != null)
                     {
                         lastIndex = i;
-                        cb.Invoke(action, in outputPtr[i], s.managedDataArray, i, s);
+                        MotionCallbackInvoke.InvokeGeneral(action, s.GetState(i), bt, in outputPtr[i], s.managedDataArray, i);
                     }
 
                     if (s.hasColdManaged && s.managedDataArray != null)
@@ -1470,12 +1508,12 @@ namespace LitMotion
 
             if (status == MotionStatus.Completed || !hasCold || !s.managedDataArray[index].SkipValuesDuringDelay)
             {
-                ref var cb = ref s.fastCallbacks[index];
-                var action = cb.Action;
-                if (action != null)
+                byte bt = s.bindTargetsPtr[index];
+                var action = bt == 0 ? s.GetAction(index) : null;
+                if (bt != 0 || action != null)
                 {
                     lastIndex = index;
-                    cb.Invoke(action, in value, s.managedDataArray, index, s);
+                    MotionCallbackInvoke.InvokeGeneral(action, s.GetState(index), bt, in value, s.managedDataArray, index);
                 }
             }
 
@@ -1489,7 +1527,7 @@ namespace LitMotion
                 }
 
                 c = s.coldCorePtr + index;
-                if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
+                if (status == MotionStatus.Completed && (MotionStatus)s.statusPtr[index] != c->PrevStatus)
                 {
                     managedData.InvokeOnComplete();
                 }
@@ -1503,19 +1541,18 @@ namespace LitMotion
             ref int lastIndex)
         {
             int i = lastIndex;
-            var c = s.coldCorePtr + i;
-            var status = c->Status;
+            var status = (MotionStatus)s.statusPtr[i];
 
             MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
             if (s.hasColdManaged && s.managedDataArray != null)
             {
-                c = s.coldCorePtr + i;
+                var c = s.coldCorePtr + i;
                 ref var managedData = ref s.managedDataArray[i];
                 if (managedData.CancelOnError)
                 {
                     c->Status = MotionStatus.Canceled;
+                    s.statusPtr[i] = (byte)MotionStatus.Canceled;
                     s.MarkPendingRemovals();
-                    s.isSteadyPlaying = false;
                     MotionManager.MarkBatchDirty();
                     managedData.OnCancelAction?.Invoke();
                 }
@@ -1527,7 +1564,7 @@ namespace LitMotion
                     }
 
                     c = s.coldCorePtr + i;
-                    if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
+                    if (status == MotionStatus.Completed && (MotionStatus)s.statusPtr[i] != c->PrevStatus)
                     {
                         managedData.InvokeOnComplete();
                     }

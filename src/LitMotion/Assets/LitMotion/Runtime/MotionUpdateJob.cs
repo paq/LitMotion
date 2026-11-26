@@ -9,9 +9,6 @@ namespace LitMotion
     /// <summary>
     /// A job that updates the status of the motion data and outputs the current value.
     /// </summary>
-    /// <typeparam name="TValue">The type of value to animate</typeparam>
-    /// <typeparam name="TOptions">The type of special parameters given to the motion data</typeparam>
-    /// <typeparam name="TAdapter">The type of adapter that support value animation</typeparam>
     [BurstCompile(CompileSynchronously = true)]
     public unsafe struct MotionUpdateJob<TValue, TOptions, TAdapter> : IJobParallelFor
         where TValue : unmanaged
@@ -23,6 +20,7 @@ namespace LitMotion
         [NativeDisableUnsafePtrRestriction] internal float* DurationsPtr;
         [NativeDisableUnsafePtrRestriction] internal float* InvDurationsPtr;
         [NativeDisableUnsafePtrRestriction] internal MotionColdCore* ColdCorePtr;
+        [NativeDisableUnsafePtrRestriction] internal byte* StatusPtr;
         [NativeDisableUnsafePtrRestriction] internal TValue* StartValuesPtr;
         [NativeDisableUnsafePtrRestriction] internal TValue* EndValuesPtr;
         [NativeDisableUnsafePtrRestriction] internal TOptions* OptionsPtr;
@@ -46,17 +44,17 @@ namespace LitMotion
                 if (SkipOutput != 0)
                 {
                     BurstMotionKernels.StepFastStatusOnlySync(
-                        TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, ColdCorePtr,
+                        TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, ColdCorePtr, StatusPtr,
                         index, DeltaTime, HasColdManaged, ref flags);
                 }
                 else
                 {
                     float progress = FastMode == 2
                         ? BurstMotionKernels.StepFastRestartEasedSync(
-                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr,
+                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr, StatusPtr,
                             index, DeltaTime, HasColdManaged, ref flags, out var currentTime)
                         : BurstMotionKernels.StepFastAnyCoreSync(
-                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr,
+                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr, StatusPtr,
                             index, DeltaTime, HasColdManaged, ref flags, out currentTime);
 
                     TOptions defaultOpts = default;
@@ -80,7 +78,7 @@ namespace LitMotion
             }
 
             var c = ColdCorePtr + index;
-            var status = c->Status;
+            var status = (MotionStatus)StatusPtr[index];
 
             if (Hint.Likely(status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing) ||
                 Hint.Unlikely(c->IsPreserved && status is MotionStatus.Completed))
@@ -118,6 +116,7 @@ namespace LitMotion
                 }
 
                 var newStatus = c->Status;
+                StatusPtr[index] = (byte)newStatus;
                 if (Hint.Unlikely(newStatus != MotionStatus.Playing || (HasColdManaged != 0 && c->CompletedLoops > c->PrevCompletedLoops)))
                 {
                     uint fl = (newStatus == MotionStatus.Completed && !c->IsPreserved)
@@ -133,6 +132,7 @@ namespace LitMotion
                 {
                     CompletedIndexList.AddNoResize(index);
                     c->Status = MotionStatus.Disposed;
+                    StatusPtr[index] = (byte)MotionStatus.Disposed;
                 }
             }
         }

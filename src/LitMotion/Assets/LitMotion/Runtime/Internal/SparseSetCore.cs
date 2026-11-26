@@ -1,13 +1,17 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Unity.Collections;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.IL2CPP.CompilerServices;
 
 namespace LitMotion
 {
     [Il2CppSetOption(Option.NullChecks, false)]
     [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
-    internal sealed class SparseSetCore
+    internal unsafe sealed class SparseSetCore : IDisposable
     {
+        [StructLayout(LayoutKind.Sequential)]
         public struct Slot : IEquatable<Slot>
         {
             public int Next;
@@ -30,41 +34,54 @@ namespace LitMotion
             }
         }
 
-        Slot[] slots;
+        Slot* slotsPtr;
+        int capacity;
         int freeSlot = -1;
         int nextUnused;
 
-        public int Capacity => slots.Length;
+        public int Capacity => capacity;
+        public int NextUnused => nextUnused;
 
-        public SparseSetCore(int initialCapacity = 32)
+        public SparseSetCore(int initialCapacity = 256)
         {
-            slots = new Slot[initialCapacity];
+            slotsPtr = (Slot*)UnsafeUtility.Malloc((long)initialCapacity * sizeof(Slot), 16, Allocator.Persistent);
+            capacity = initialCapacity;
         }
 
-        public void EnsureCapacity(int capacity)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool IsIndexInRange(int index)
         {
-            if (slots == null)
+            return (uint)index < (uint)nextUnused;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void EnsureCapacity(int minCapacity)
+        {
+            if (minCapacity <= capacity && slotsPtr != null) return;
+
+            int newCap = capacity > 0 ? capacity : 256;
+            while (newCap < minCapacity)
             {
-                slots = new Slot[capacity];
-                return;
+                newCap = newCap < 65536 ? newCap * 4 : newCap * 2;
             }
 
-            var prevLength = slots.Length;
-            if (prevLength >= capacity) return;
-
-            var newLength = prevLength;
-            while (newLength < capacity)
+            var newPtr = (Slot*)UnsafeUtility.Malloc((long)newCap * sizeof(Slot), 16, Allocator.Persistent);
+            if (nextUnused > 0 && slotsPtr != null)
             {
-                newLength *= 2;
+                UnsafeUtility.MemCpy(newPtr, slotsPtr, (long)nextUnused * sizeof(Slot));
             }
-
-            Array.Resize(ref slots, newLength);
+            if (slotsPtr != null)
+            {
+                UnsafeUtility.Free(slotsPtr, Allocator.Persistent);
+            }
+            slotsPtr = newPtr;
+            capacity = newCap;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void Grow()
         {
-            Array.Resize(ref slots, slots.Length * 2);
+            EnsureCapacity(capacity + 1);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -73,22 +90,22 @@ namespace LitMotion
             var free = freeSlot;
             if (free >= 0)
             {
-                ref var recycled = ref slots[free];
-                freeSlot = recycled.Next;
-                recycled.DenseIndex = denseIndex;
-                return new SparseIndex(free, recycled.Version);
+                Slot* recycled = slotsPtr + free;
+                freeSlot = recycled->Next;
+                recycled->DenseIndex = denseIndex;
+                return new SparseIndex(free, recycled->Version);
             }
 
             var idx = nextUnused;
-            if ((uint)idx >= (uint)slots.Length)
+            if ((uint)idx >= (uint)capacity)
             {
                 Grow();
             }
 
             nextUnused = idx + 1;
-            ref var slot = ref slots[idx];
-            slot.DenseIndex = denseIndex;
-            slot.Version = 1;
+            Slot* slot = slotsPtr + idx;
+            slot->DenseIndex = denseIndex;
+            slot->Version = 1;
             return new SparseIndex(idx, 1);
         }
 
@@ -96,30 +113,30 @@ namespace LitMotion
         public void Free(SparseIndex sparseIndex)
         {
             var idx = sparseIndex.Index;
-            ref var slot = ref slots[idx];
-            slot.Next = freeSlot;
-            slot.DenseIndex = -1;
-            var nextVer = slot.Version + 1;
-            slot.Version = nextVer > 0 ? nextVer : 1;
+            Slot* slot = slotsPtr + idx;
+            slot->Next = freeSlot;
+            slot->DenseIndex = -1;
+            var nextVer = slot->Version + 1;
+            slot->Version = nextVer > 0 ? nextVer : 1;
             freeSlot = idx;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void FreeBatch(SparseIndex[] lookup, int count)
+        public void FreeBatch(SparseIndex* lookupPtr, int count)
         {
-            var arr = slots;
+            var arr = slotsPtr;
             int free = freeSlot;
             for (int i = 0; i < count; i++)
             {
-                var si = lookup[i];
+                var si = lookupPtr[i];
                 if (si.Version != 0)
                 {
                     int idx = si.Index;
-                    ref var slot = ref arr[idx];
-                    slot.Next = free;
-                    slot.DenseIndex = -1;
-                    int nextVer = slot.Version + 1;
-                    slot.Version = nextVer > 0 ? nextVer : 1;
+                    Slot* slot = arr + idx;
+                    slot->Next = free;
+                    slot->DenseIndex = -1;
+                    int nextVer = slot->Version + 1;
+                    slot->Version = nextVer > 0 ? nextVer : 1;
                     free = idx;
                 }
             }
@@ -129,18 +146,26 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref Slot GetSlotRefUnchecked(int index)
         {
-            return ref slots[index];
+            return ref slotsPtr[index];
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Reset()
         {
-            if (nextUnused > 0)
-            {
-                slots.AsSpan(0, nextUnused).Clear();
-                nextUnused = 0;
-            }
+            nextUnused = 0;
             freeSlot = -1;
+        }
+
+        public void Dispose()
+        {
+            if (slotsPtr != null)
+            {
+                UnsafeUtility.Free(slotsPtr, Allocator.Persistent);
+                slotsPtr = null;
+                capacity = 0;
+                nextUnused = 0;
+                freeSlot = -1;
+            }
         }
     }
 }

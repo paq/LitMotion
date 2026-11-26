@@ -39,7 +39,6 @@ namespace LitMotion
             public static MotionStorage<TValue, TOptions, TAdapter> fixedUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> preUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> update;
-            public static MotionStorage<TValue, TOptions, TAdapter> updateReady;
             public static MotionStorage<TValue, TOptions, TAdapter> preLateUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> postLateUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> timeUpdate;
@@ -70,70 +69,15 @@ namespace LitMotion
             }
         }
 
-#if UNITY_7000_0_OR_NEWER
-        [AutoStaticsCleanup]
-#endif
-        static partial class RunnerCache<TValue, TOptions, TAdapter>
-            where TValue : unmanaged
-            where TOptions : unmanaged, IMotionOptions
-            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
-        {
-            public static UpdateRunner<TValue, TOptions, TAdapter> initialization;
-            public static UpdateRunner<TValue, TOptions, TAdapter> earlyUpdate;
-            public static UpdateRunner<TValue, TOptions, TAdapter> fixedUpdate;
-            public static UpdateRunner<TValue, TOptions, TAdapter> preUpdate;
-            public static UpdateRunner<TValue, TOptions, TAdapter> update;
-            public static UpdateRunner<TValue, TOptions, TAdapter> preLateUpdate;
-            public static UpdateRunner<TValue, TOptions, TAdapter> postLateUpdate;
-            public static UpdateRunner<TValue, TOptions, TAdapter> timeUpdate;
-
-            public static void Ensure(PlayerLoopTiming playerLoopTiming, MotionStorage<TValue, TOptions, TAdapter> storage)
-            {
-                switch (playerLoopTiming)
-                {
-                    case PlayerLoopTiming.Initialization:
-                        if (initialization == null) CreateRunner(playerLoopTiming, ref initialization, storage);
-                        break;
-                    case PlayerLoopTiming.EarlyUpdate:
-                        if (earlyUpdate == null) CreateRunner(playerLoopTiming, ref earlyUpdate, storage);
-                        break;
-                    case PlayerLoopTiming.FixedUpdate:
-                        if (fixedUpdate == null) CreateRunner(playerLoopTiming, ref fixedUpdate, storage);
-                        break;
-                    case PlayerLoopTiming.PreUpdate:
-                        if (preUpdate == null) CreateRunner(playerLoopTiming, ref preUpdate, storage);
-                        break;
-                    case PlayerLoopTiming.Update:
-                        if (update == null) CreateRunner(playerLoopTiming, ref update, storage);
-                        break;
-                    case PlayerLoopTiming.PreLateUpdate:
-                        if (preLateUpdate == null) CreateRunner(playerLoopTiming, ref preLateUpdate, storage);
-                        break;
-                    case PlayerLoopTiming.PostLateUpdate:
-                        if (postLateUpdate == null) CreateRunner(playerLoopTiming, ref postLateUpdate, storage);
-                        break;
-                    case PlayerLoopTiming.TimeUpdate:
-                        if (timeUpdate == null) CreateRunner(playerLoopTiming, ref timeUpdate, storage);
-                        break;
-                }
-            }
-
-            [MethodImpl(MethodImplOptions.NoInlining)]
-            internal static void CreateRunner(PlayerLoopTiming playerLoopTiming, ref UpdateRunner<TValue, TOptions, TAdapter> runner, MotionStorage<TValue, TOptions, TAdapter> storage)
-            {
-                UpdateRunner<TValue, TOptions, TAdapter> created;
-                if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
-                {
-                    created = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.fixedTimeAsDouble, Time.fixedUnscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
-                }
-                else
-                {
-                    created = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.timeAsDouble, Time.unscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
-                }
-                runner = created;
-                GetRunnerList(playerLoopTiming).Add(created);
-            }
-        }
+        static FastListCore<MotionStorageBase> initializationPending;
+        static FastListCore<MotionStorageBase> earlyUpdatePending;
+        static FastListCore<MotionStorageBase> fixedUpdatePending;
+        static FastListCore<MotionStorageBase> preUpdatePending;
+        static FastListCore<MotionStorageBase> updatePending;
+        static FastListCore<MotionStorageBase> preLateUpdatePending;
+        static FastListCore<MotionStorageBase> postLateUpdatePending;
+        static FastListCore<MotionStorageBase> timeUpdatePending;
+        static FastListCore<MotionStorageBase> emptyPending;
 
         static FastListCore<UpdateRunnerBase> initializationRunners;
         static FastListCore<UpdateRunnerBase> earlyUpdateRunners;
@@ -145,6 +89,62 @@ namespace LitMotion
         static FastListCore<UpdateRunnerBase> timeUpdateRunners;
 
         internal static FastListCore<UpdateRunnerBase> EmptyList;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static ref FastListCore<MotionStorageBase> GetPendingStorageList(PlayerLoopTiming playerLoopTiming)
+        {
+            switch (playerLoopTiming)
+            {
+                default:
+                    return ref emptyPending;
+                case PlayerLoopTiming.Initialization:
+                    return ref initializationPending;
+                case PlayerLoopTiming.EarlyUpdate:
+                    return ref earlyUpdatePending;
+                case PlayerLoopTiming.FixedUpdate:
+                    return ref fixedUpdatePending;
+                case PlayerLoopTiming.PreUpdate:
+                    return ref preUpdatePending;
+                case PlayerLoopTiming.Update:
+                    return ref updatePending;
+                case PlayerLoopTiming.PreLateUpdate:
+                    return ref preLateUpdatePending;
+                case PlayerLoopTiming.PostLateUpdate:
+                    return ref postLateUpdatePending;
+                case PlayerLoopTiming.TimeUpdate:
+                    return ref timeUpdatePending;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void QueuePendingRunner(PlayerLoopTiming playerLoopTiming, MotionStorageBase storage)
+        {
+            if (storage.isRunnerScheduled) return;
+            storage.isRunnerScheduled = true;
+            if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
+            {
+                storage.initTime = Time.fixedTimeAsDouble;
+                storage.initUnscaledTime = Time.fixedUnscaledTimeAsDouble;
+            }
+            else
+            {
+                storage.initTime = Time.timeAsDouble;
+                storage.initUnscaledTime = Time.unscaledTimeAsDouble;
+            }
+            storage.initRealtime = Time.realtimeSinceStartupAsDouble;
+            GetPendingStorageList(playerLoopTiming).Add(storage);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void MaterializePendingRunners(ref FastListCore<MotionStorageBase> pendingList, ref FastListCore<UpdateRunnerBase> runnerList)
+        {
+            var span = pendingList.AsSpan();
+            for (int i = 0; i < span.Length; i++)
+            {
+                runnerList.Add(span[i].CreateUpdateRunner());
+            }
+            pendingList.Clear();
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static ref FastListCore<UpdateRunnerBase> GetRunnerList(PlayerLoopTiming playerLoopTiming)
@@ -230,10 +230,22 @@ namespace LitMotion
                 var isFixed = playerLoopTiming == PlayerLoopTiming.FixedUpdate;
                 var time = isFixed ? Time.fixedTimeAsDouble : Time.timeAsDouble;
                 var unscaledTime = isFixed ? Time.fixedUnscaledTimeAsDouble : Time.unscaledTimeAsDouble;
+                var realtime = Time.realtimeSinceStartupAsDouble;
+
+                var pSpan = GetPendingStorageList(playerLoopTiming).AsSpan();
+                for (int i = 0; i < pSpan.Length; i++)
+                {
+                    var s = pSpan[i];
+                    s.Reset();
+                    s.initTime = time;
+                    s.initUnscaledTime = unscaledTime;
+                    s.initRealtime = realtime;
+                }
+
                 var span = GetRunnerList(playerLoopTiming).AsSpan();
                 for (int i = 0; i < span.Length; i++)
                 {
-                    span[i].Reset(time, unscaledTime, Time.realtimeSinceStartupAsDouble);
+                    span[i].Reset(time, unscaledTime, realtime);
                 }
             }
         }
@@ -262,7 +274,11 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            var storage = StorageCache<TValue, TOptions, TAdapter>.updateReady ?? EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            var storage = StorageCache<TValue, TOptions, TAdapter>.update;
+            if (storage == null || !storage.isRunnerScheduled)
+            {
+                storage = EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            }
             return storage.Create(ref builder);
         }
 
@@ -272,8 +288,26 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            var storage = StorageCache<TValue, TOptions, TAdapter>.updateReady ?? EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            var storage = StorageCache<TValue, TOptions, TAdapter>.update;
+            if (storage == null || !storage.isRunnerScheduled)
+            {
+                storage = EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            }
             return storage.CreateBind1(ref builder, state, action);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static MotionHandle ScheduleUpdateTransform<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder, Transform transform, byte targetKind)
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            var storage = StorageCache<TValue, TOptions, TAdapter>.update;
+            if (storage == null || !storage.isRunnerScheduled)
+            {
+                storage = EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            }
+            return storage.CreateTransform(ref builder, transform, targetKind);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -283,11 +317,10 @@ namespace LitMotion
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
             var storage = StorageCache<TValue, TOptions, TAdapter>.update ?? StorageCache<TValue, TOptions, TAdapter>.CreateStorage(ref StorageCache<TValue, TOptions, TAdapter>.update);
-            if (RunnerCache<TValue, TOptions, TAdapter>.update == null)
+            if (!storage.isRunnerScheduled)
             {
-                RunnerCache<TValue, TOptions, TAdapter>.CreateRunner(PlayerLoopTiming.Update, ref RunnerCache<TValue, TOptions, TAdapter>.update, storage);
+                QueuePendingRunner(PlayerLoopTiming.Update, storage);
             }
-            StorageCache<TValue, TOptions, TAdapter>.updateReady = storage;
             return storage;
         }
 
@@ -302,7 +335,10 @@ namespace LitMotion
             }
 
             var storage = StorageCache<TValue, TOptions, TAdapter>.GetOrCreate(playerLoopTiming);
-            RunnerCache<TValue, TOptions, TAdapter>.Ensure(playerLoopTiming, storage);
+            if (!storage.isRunnerScheduled)
+            {
+                QueuePendingRunner(playerLoopTiming, storage);
+            }
             return storage.Create(ref builder);
         }
 
@@ -311,7 +347,13 @@ namespace LitMotion
 #if UNITY_EDITOR
             if (!EditorApplication.isPlaying) return;
 #endif
+            ref var pendingList = ref GetPendingStorageList(playerLoopTiming);
             ref var runnerList = ref GetRunnerList(playerLoopTiming);
+            if (pendingList.Length > 0)
+            {
+                MaterializePendingRunners(ref pendingList, ref runnerList);
+            }
+
             var count = runnerList.Length;
             if (count == 0) return;
 

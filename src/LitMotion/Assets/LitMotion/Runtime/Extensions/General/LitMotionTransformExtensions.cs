@@ -20,7 +20,7 @@ namespace LitMotion.Extensions
             where TAdapter : unmanaged, IMotionAdapter<Vector3, TOptions>
         {
             Error.IsNull(transform);
-            return builder.Bind(transform, KnownTransformDelegates.Position);
+            return builder.BindTransform(transform, TransformBindTarget.Position);
         }
 
         /// <summary>
@@ -165,7 +165,7 @@ namespace LitMotion.Extensions
             where TAdapter : unmanaged, IMotionAdapter<Vector3, TOptions>
         {
             Error.IsNull(transform);
-            return builder.Bind(transform, KnownTransformDelegates.LocalPosition);
+            return builder.BindTransform(transform, TransformBindTarget.LocalPosition);
         }
 
         /// <summary>
@@ -311,7 +311,7 @@ namespace LitMotion.Extensions
             where TAdapter : unmanaged, IMotionAdapter<Quaternion, TOptions>
         {
             Error.IsNull(transform);
-            return builder.Bind(transform, KnownTransformDelegates.Rotation);
+            return builder.BindTransform(transform, TransformBindTarget.Rotation);
         }
 
         /// <summary>
@@ -327,7 +327,7 @@ namespace LitMotion.Extensions
             where TAdapter : unmanaged, IMotionAdapter<Quaternion, TOptions>
         {
             Error.IsNull(transform);
-            return builder.Bind(transform, KnownTransformDelegates.LocalRotation);
+            return builder.BindTransform(transform, TransformBindTarget.LocalRotation);
         }
 
         /// <summary>
@@ -639,7 +639,7 @@ namespace LitMotion.Extensions
             where TAdapter : unmanaged, IMotionAdapter<Vector3, TOptions>
         {
             Error.IsNull(transform);
-            return builder.Bind(transform, KnownTransformDelegates.LocalScale);
+            return builder.BindTransform(transform, TransformBindTarget.LocalScale);
         }
 
         /// <summary>

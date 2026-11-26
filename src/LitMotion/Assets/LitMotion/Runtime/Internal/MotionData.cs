@@ -15,6 +15,8 @@ namespace LitMotion
         [NativeDisableUnsafePtrRestriction] public float* DurationsPtr;
         [NativeDisableUnsafePtrRestriction] public float* InvDurationsPtr;
         [NativeDisableUnsafePtrRestriction] public MotionColdCore* ColdCorePtr;
+        [NativeDisableUnsafePtrRestriction] public byte* StatusPtr;
+        [NativeDisableUnsafePtrRestriction] public byte* EasesPtr;
         [NativeDisableUnsafePtrRestriction] public byte* StartValuesPtr;
         [NativeDisableUnsafePtrRestriction] public byte* EndValuesPtr;
         [NativeDisableUnsafePtrRestriction] public void* OptionsPtr;

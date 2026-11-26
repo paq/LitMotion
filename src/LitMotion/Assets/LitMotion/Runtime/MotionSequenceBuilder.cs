@@ -84,8 +84,13 @@ namespace LitMotion
                 .WithOnComplete(source.OnCompleteDelegate)
                 .WithOnCancel(source.OnCancelDelegate);
 
-            configuration?.Invoke(builder);
-            var handle = builder.Bind(source, (x, source) => source.Time = x);
+            if (configuration != null)
+            {
+                builder.BeginSharedConfig();
+                configuration.Invoke(builder);
+                builder.EndSharedConfig();
+            }
+            var handle = builder.Bind(source, static (x, source) => source.Time = x);
 
             source.Initialize(handle, buffer, count, duration);
             buffer = null;

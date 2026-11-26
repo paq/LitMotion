@@ -22,8 +22,8 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            builder.buffer.TimeKind = timeKind;
-            builder.buffer.HasDirtyValues = true;
+            builder.timeKind = timeKind;
+            if (timeKind != MotionTimeKind.Time) builder.flags |= MotionBuilderFlags.NonDefaultCore;
 
 #if UNITY_EDITOR
             if (EditorApplication.isPlaying)

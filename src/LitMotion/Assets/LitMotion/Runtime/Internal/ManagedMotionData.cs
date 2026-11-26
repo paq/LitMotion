@@ -31,36 +31,70 @@ namespace LitMotion
         public static readonly object MultiState = new();
     }
 
-#if UNITY_7000_0_OR_NEWER
-    [NoAutoStaticsCleanup]
-#endif
-    internal static class KnownTransformDelegates
+    internal static class TransformBindTarget
     {
-        public static readonly Action<Vector3, Transform> Position = static (x, t) => t.position = x;
-        public static readonly Action<Vector3, Transform> LocalPosition = static (x, t) => t.localPosition = x;
-        public static readonly Action<Vector3, Transform> LocalScale = static (x, t) => t.localScale = x;
-        public static readonly Action<Quaternion, Transform> Rotation = static (x, t) => t.rotation = x;
-        public static readonly Action<Quaternion, Transform> LocalRotation = static (x, t) => t.localRotation = x;
+        public const byte None = 0;
+        public const byte Position = 1;
+        public const byte LocalPosition = 2;
+        public const byte LocalScale = 3;
+        public const byte Rotation = 4;
+        public const byte LocalRotation = 5;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
     [Il2CppSetOption(Option.NullChecks, false)]
     [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
-    internal unsafe struct FastCallbackData
+    internal static unsafe class MotionCallbackInvoke
     {
-        public object Action;
-        public object State;
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly void Invoke<TValue>(object action, in TValue value, ManagedMotionData[] coldArray, int index, MotionStorageBase storage)
+        public static void InvokeTransform<TValue>(object state, byte bindTarget, in TValue value)
             where TValue : unmanaged
         {
-            var state = State;
+            var tr = UnsafeUtility.As<object, Transform>(ref state);
+            fixed (TValue* pVal = &value)
+            {
+                switch (bindTarget)
+                {
+                    case TransformBindTarget.Position:
+                        tr.position = *(Vector3*)pVal;
+                        return;
+                    case TransformBindTarget.LocalPosition:
+                        tr.localPosition = *(Vector3*)pVal;
+                        return;
+                    case TransformBindTarget.LocalScale:
+                        tr.localScale = *(Vector3*)pVal;
+                        return;
+                    case TransformBindTarget.Rotation:
+                        tr.rotation = *(Quaternion*)pVal;
+                        return;
+                    case TransformBindTarget.LocalRotation:
+                        tr.localRotation = *(Quaternion*)pVal;
+                        return;
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InvokeGeneral<TValue>(
+            object action,
+            object state,
+            byte bindTarget,
+            in TValue value,
+            ManagedMotionData[] coldArray,
+            int index)
+            where TValue : unmanaged
+        {
+            if (bindTarget != 0)
+            {
+                InvokeTransform(state, bindTarget, in value);
+                return;
+            }
+            if (action == null) return;
+
             if (state != FastCallbackSentinels.NoState)
             {
                 if (state != FastCallbackSentinels.MultiState)
                 {
-                    InvokeSingleState(action, state, in value, storage);
+                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
                 }
                 else
                 {
@@ -71,59 +105,6 @@ namespace LitMotion
             {
                 UnsafeUtility.As<object, Action<TValue>>(ref action)(value);
             }
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static void InvokeSingleState<TValue>(object action, object state, in TValue value, MotionStorageBase storage)
-            where TValue : unmanaged
-        {
-            byte vk = storage.valueKind;
-            if (vk != 0)
-            {
-                if (vk == 1)
-                {
-                    Vector3 v3;
-                    fixed (TValue* pVal = &value)
-                    {
-                        v3 = *(Vector3*)pVal;
-                    }
-                    if (action == storage.knownDel0)
-                    {
-                        UnsafeUtility.As<object, Transform>(ref state).position = v3;
-                        return;
-                    }
-                    if (action == storage.knownDel1)
-                    {
-                        UnsafeUtility.As<object, Transform>(ref state).localPosition = v3;
-                        return;
-                    }
-                    if (action == storage.knownDel2)
-                    {
-                        UnsafeUtility.As<object, Transform>(ref state).localScale = v3;
-                        return;
-                    }
-                }
-                else
-                {
-                    Quaternion q;
-                    fixed (TValue* pVal = &value)
-                    {
-                        q = *(Quaternion*)pVal;
-                    }
-                    if (action == storage.knownDel0)
-                    {
-                        UnsafeUtility.As<object, Transform>(ref state).rotation = q;
-                        return;
-                    }
-                    if (action == storage.knownDel1)
-                    {
-                        UnsafeUtility.As<object, Transform>(ref state).localRotation = q;
-                        return;
-                    }
-                }
-            }
-
-            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
         }
     }
 

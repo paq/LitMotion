@@ -12,6 +12,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using LitMotion.Adapters;
 using LitMotion.Collections;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -61,44 +62,74 @@ namespace LitMotion
         void Reset();
     }
 
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal static unsafe class MotionStorageHelper
     {
         public const byte FlagNonStandardCore = 1;
         public const byte FlagNonRestartLoop = 2;
         public const byte FlagNonFastAscii = 4;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static bool HasColdManagedData(MotionBuilderBufferBase buffer)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static short ResolveAdapterKind(Type t)
         {
-            return buffer.StateCount > 1
-                || buffer.SkipValuesDuringDelay
-                || buffer.CancelOnError
-                || buffer.OnCompleteAction != null
-                || buffer.OnCancelAction != null
-                || buffer.OnLoopCompleteAction != null
+            if (t == typeof(FloatMotionAdapter)) return 1;
+            if (t == typeof(DoubleMotionAdapter)) return 2;
+            if (t == typeof(IntMotionAdapter)) return 3;
+            if (t == typeof(LongMotionAdapter)) return 4;
+            if (t == typeof(Vector2MotionAdapter)) return 5;
+            if (t == typeof(Vector3MotionAdapter)) return 6;
+            if (t == typeof(Vector4MotionAdapter)) return 7;
+            if (t == typeof(QuaternionMotionAdapter)) return 8;
+            if (t == typeof(FloatPunchMotionAdapter)) return 9;
+            if (t == typeof(Vector2PunchMotionAdapter)) return 10;
+            if (t == typeof(Vector3PunchMotionAdapter)) return 11;
+            if (t == typeof(FloatShakeMotionAdapter)) return 12;
+            if (t == typeof(Vector2ShakeMotionAdapter)) return 13;
+            if (t == typeof(Vector3ShakeMotionAdapter)) return 14;
+            if (t == typeof(FixedString32BytesMotionAdapter)) return 15;
+            if (t == typeof(FixedString64BytesMotionAdapter)) return 16;
+            if (t == typeof(FixedString128BytesMotionAdapter)) return 17;
+            if (t == typeof(FixedString512BytesMotionAdapter)) return 18;
+            if (t == typeof(FixedString4096BytesMotionAdapter)) return 19;
+            return 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool HasColdManagedFromBuilder(byte builderFlags, byte stateCount, MotionBuilderCold cold)
+        {
+            if (stateCount > 1 || (builderFlags & (MotionBuilderFlags.CancelOnError | MotionBuilderFlags.SkipValuesDuringDelay)) != 0)
+            {
+                return true;
+            }
+            if (cold == null) return false;
+            return cold.OnCompleteAction != null
+                || cold.OnCancelAction != null
+                || cold.OnLoopCompleteAction != null
 #if LITMOTION_DEBUG
-                || buffer.DebugName != null
+                || cold.DebugName != null
 #endif
                 ;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static byte InitializeColdCore(
-            MotionBuilderBufferBase buffer,
+        public static byte InitializeColdCoreGeneral(
+            float duration,
+            float delay,
+            int loops,
+            Ease ease,
+            MotionTimeKind timeKind,
+            DelayType delayType,
+            LoopType loopType,
             byte extraFlags,
             MotionColdCore* core,
+            byte* statusPtr,
+            byte* easePtr,
             double* timePtr,
             double* loopStartPtr,
             float* durationPtr,
             float* invDurationPtr)
         {
-            var duration = buffer.Duration;
-            var delay = buffer.Delay;
-            var ease = buffer.Ease;
-            var timeKind = buffer.TimeKind;
-            var delayType = buffer.DelayType;
-            var loopType = buffer.LoopType;
-
             byte flags = extraFlags;
             if (timeKind != MotionTimeKind.Time || delayType != DelayType.FirstLoop || duration <= 0f || delay < 0f || ease == Ease.CustomAnimationCurve)
             {
@@ -112,11 +143,15 @@ namespace LitMotion
             *timePtr = 0.0;
             *loopStartPtr = (double)delay;
             *durationPtr = duration;
-            *invDurationPtr = duration > 0f ? (float)(1.0 / (double)duration) : 0f;
+            *invDurationPtr = duration > 0f ? 1f / duration : 0f;
+
+            byte eb = (byte)ease;
+            *statusPtr = (byte)MotionStatus.Scheduled;
+            *easePtr = eb;
 
             core->PlaybackSpeed = 1f;
             core->Delay = delay;
-            core->Loops = buffer.Loops;
+            core->Loops = loops;
             core->CompletedLoops = 0;
             core->PrevCompletedLoops = 0;
             core->Status = MotionStatus.Scheduled;
@@ -124,7 +159,7 @@ namespace LitMotion
             core->IsPreserved = false;
             core->IsInSequence = false;
             core->CoreFlags = flags;
-            core->EaseByte = (byte)ease;
+            core->EaseByte = eb;
             core->PackedTimeAndDelay = (byte)(((int)timeKind & 0x0F) | (((int)delayType & 0x0F) << 4));
             core->LoopType = loopType;
 
@@ -132,23 +167,31 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void InitializeColdManaged(MotionBuilderBufferBase buffer, ref ManagedMotionData managedDataRef)
+        public static void InitializeColdManagedFromBuilder(
+            byte builderFlags,
+            byte stateCount,
+            object state0,
+            MotionBuilderCold cold,
+            ref ManagedMotionData managedDataRef)
         {
-            managedDataRef.CancelOnError = buffer.CancelOnError;
-            managedDataRef.SkipValuesDuringDelay = buffer.SkipValuesDuringDelay;
-            managedDataRef.StateCount = buffer.StateCount;
-            if (buffer.StateCount > 1)
+            managedDataRef.CancelOnError = (builderFlags & MotionBuilderFlags.CancelOnError) != 0;
+            managedDataRef.SkipValuesDuringDelay = (builderFlags & MotionBuilderFlags.SkipValuesDuringDelay) != 0;
+            managedDataRef.StateCount = stateCount;
+            if (stateCount > 1 && cold != null)
             {
-                managedDataRef.State0 = buffer.State0;
-                managedDataRef.State1 = buffer.State1;
-                if (buffer.State2 != null) managedDataRef.State2 = buffer.State2;
+                managedDataRef.State0 = state0;
+                managedDataRef.State1 = cold.State1;
+                if (cold.State2 != null) managedDataRef.State2 = cold.State2;
             }
-            if (buffer.OnLoopCompleteAction != null) managedDataRef.OnLoopCompleteAction = buffer.OnLoopCompleteAction;
-            if (buffer.OnCancelAction != null) managedDataRef.OnCancelAction = buffer.OnCancelAction;
-            if (buffer.OnCompleteAction != null) managedDataRef.OnCompleteAction = buffer.OnCompleteAction;
+            if (cold != null)
+            {
+                if (cold.OnLoopCompleteAction != null) managedDataRef.OnLoopCompleteAction = cold.OnLoopCompleteAction;
+                if (cold.OnCancelAction != null) managedDataRef.OnCancelAction = cold.OnCancelAction;
+                if (cold.OnCompleteAction != null) managedDataRef.OnCompleteAction = cold.OnCompleteAction;
 #if LITMOTION_DEBUG
-            if (buffer.DebugName != null) managedDataRef.DebugName = buffer.DebugName;
+                if (cold.DebugName != null) managedDataRef.DebugName = cold.DebugName;
 #endif
+            }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -229,17 +272,20 @@ namespace LitMotion
     [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal abstract unsafe class MotionStorageBase : IMotionStorage, IDisposable
     {
-        protected const int InitialCapacity = 32;
+        protected const int InitialCapacity = 256;
+        internal const int PageShift = 10;
+        internal const int PageSize = 1 << PageShift;
+        internal const int PageMask = PageSize - 1;
 
         public int Id { get; }
         public int Count => tail;
 
         internal int tail;
         internal int updateActionCount;
+        internal int transformBindCount;
         internal int sequenceMotionCount;
         internal bool hasPendingRemovals;
         internal bool hasColdManaged;
-        internal bool isSteadyPlaying;
         internal int stateVersion;
         internal int nonStandardCoreCount;
         internal int nonRestartCount;
@@ -247,7 +293,6 @@ namespace LitMotion
         internal int nonSingleStateCount;
         internal int zeroStateCount;
         internal int nonFastAsciiCount;
-        internal byte uniformEase;
 
         internal int slabCapacity;
         internal byte* slabPtr;
@@ -258,6 +303,10 @@ namespace LitMotion
         internal float* durationsPtr;
         internal float* invDurationsPtr;
         internal MotionColdCore* coldCorePtr;
+        internal byte* statusPtr;
+        internal byte* easesPtr;
+        internal byte* bindTargetsPtr;
+        internal SparseIndex* sparseIndexLookupPtr;
         internal byte* startValuesBytePtr;
         internal byte* endValuesBytePtr;
         internal byte* optionsBytePtr;
@@ -266,14 +315,16 @@ namespace LitMotion
         internal readonly bool isStringOptions;
         internal readonly byte valueKind;
         internal readonly short adapterKind;
-        internal readonly object knownDel0;
-        internal readonly object knownDel1;
-        internal readonly object knownDel2;
+
+        internal bool isRunnerScheduled;
+        internal double initTime;
+        internal double initUnscaledTime;
+        internal double initRealtime;
 
         internal UpdateRunnerBase activePipelineRunner;
         internal SparseSetCore sparseSetCore = new(InitialCapacity);
-        internal SparseIndex[] sparseIndexLookup = new SparseIndex[InitialCapacity];
-        internal FastCallbackData[] fastCallbacks = new FastCallbackData[InitialCapacity];
+        internal object[][] statePages = new object[64][];
+        internal object[][] actionPages;
         internal ManagedMotionData[] managedDataArray;
         internal AnimationCurveData[] curvesArray;
         internal int[] completedIndexArray;
@@ -285,16 +336,130 @@ namespace LitMotion
             this.isStringOptions = isStringOptions;
             this.valueKind = valueKind;
             this.adapterKind = adapterKind;
-            if (valueKind == 1)
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static object[] AllocatePage(object[][] pages, int pageIndex)
+        {
+            var page = new object[PageSize];
+            pages[pageIndex] = page;
+            return page;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static object[][] GrowPageSpine(ref object[][] spine, int minPageIndex)
+        {
+            int newLen = spine.Length;
+            while (newLen <= minPageIndex) newLen *= 2;
+            Array.Resize(ref spine, newLen);
+            return spine;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal object[][] InitActionSpine()
+        {
+            var spine = new object[statePages.Length][];
+            actionPages = spine;
+            return spine;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void SetStateOnly(int denseIndex, object state)
+        {
+            int p = denseIndex >> PageShift;
+            var sPages = statePages;
+            if ((uint)p >= (uint)sPages.Length) sPages = GrowPageSpine(ref statePages, p);
+            var sPage = sPages[p] ?? AllocatePage(sPages, p);
+            sPage[denseIndex & PageMask] = state;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal void SetStateAndAction(int denseIndex, object state, object action)
+        {
+            int p = denseIndex >> PageShift;
+            int off = denseIndex & PageMask;
+            var sPages = statePages;
+            if ((uint)p >= (uint)sPages.Length) sPages = GrowPageSpine(ref statePages, p);
+            var sPage = sPages[p] ?? AllocatePage(sPages, p);
+            sPage[off] = state;
+
+            var aPages = actionPages ?? InitActionSpine();
+            if ((uint)p >= (uint)aPages.Length) aPages = GrowPageSpine(ref actionPages, p);
+            var aPage = aPages[p] ?? AllocatePage(aPages, p);
+            aPage[off] = action;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal object GetState(int denseIndex)
+        {
+            var sPage = statePages[denseIndex >> PageShift];
+            return sPage?[denseIndex & PageMask];
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal object GetAction(int denseIndex)
+        {
+            var aPages = actionPages;
+            if (aPages == null) return null;
+            int p = denseIndex >> PageShift;
+            if ((uint)p >= (uint)aPages.Length) return null;
+            var aPage = aPages[p];
+            return aPage?[denseIndex & PageMask];
+        }
+
+        internal void PreallocateCallbackPages(int count, bool includeActions)
+        {
+            int numPages = (count + PageSize - 1) >> PageShift;
+            if (numPages <= 0) return;
+
+            if (statePages.Length < numPages) GrowPageSpine(ref statePages, numPages - 1);
+            for (int p = 0; p < numPages; p++)
             {
-                knownDel0 = KnownTransformDelegates.Position;
-                knownDel1 = KnownTransformDelegates.LocalPosition;
-                knownDel2 = KnownTransformDelegates.LocalScale;
+                statePages[p] ??= new object[PageSize];
             }
-            else if (valueKind == 2)
+
+            if (includeActions)
             {
-                knownDel0 = KnownTransformDelegates.Rotation;
-                knownDel1 = KnownTransformDelegates.LocalRotation;
+                var aPages = actionPages ?? InitActionSpine();
+                if (aPages.Length < numPages) aPages = GrowPageSpine(ref actionPages, numPages - 1);
+                for (int p = 0; p < numPages; p++)
+                {
+                    aPages[p] ??= new object[PageSize];
+                }
+            }
+        }
+
+        internal void ClearCallbackPages(int count)
+        {
+            if (count <= 0) return;
+            int lastPage = (count - 1) >> PageShift;
+            int lastCount = ((count - 1) & PageMask) + 1;
+
+            var sPages = statePages;
+            int sMax = lastPage < sPages.Length ? lastPage : sPages.Length - 1;
+            for (int p = 0; p <= sMax; p++)
+            {
+                var page = sPages[p];
+                if (page != null)
+                {
+                    int len = p == lastPage ? lastCount : PageSize;
+                    page.AsSpan(0, len).Clear();
+                }
+            }
+
+            var aPages = actionPages;
+            if (aPages != null)
+            {
+                int aMax = lastPage < aPages.Length ? lastPage : aPages.Length - 1;
+                for (int p = 0; p <= aMax; p++)
+                {
+                    var page = aPages[p];
+                    if (page != null)
+                    {
+                        int len = p == lastPage ? lastCount : PageSize;
+                        page.AsSpan(0, len).Clear();
+                    }
+                }
             }
         }
 
@@ -314,7 +479,7 @@ namespace LitMotion
         internal byte GetFastMode()
         {
             if (hasPendingRemovals || sequenceMotionCount != 0 || nonStandardCoreCount != 0) return 0;
-            return (nonRestartCount == 0 && uniformEase != 0xFF) ? (byte)2 : (byte)1;
+            return nonRestartCount == 0 ? (byte)2 : (byte)1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -339,6 +504,7 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsValid(MotionHandle handle)
         {
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) return false;
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             return (uint)denseIndex < (uint)tail && slot.Version > 0 && slot.Version == handle.Version;
@@ -347,24 +513,25 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsActive(MotionHandle handle)
         {
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) return false;
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             if ((uint)denseIndex >= (uint)tail || slot.Version <= 0 || slot.Version != handle.Version) return false;
 
-            var c = coldCorePtr + denseIndex;
-            var status = c->Status;
+            var status = (MotionStatus)statusPtr[denseIndex];
             return status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing ||
-                (status is MotionStatus.Completed && c->IsPreserved);
+                (status is MotionStatus.Completed && coldCorePtr[denseIndex].IsPreserved);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsPlaying(MotionHandle handle)
         {
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) return false;
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             if ((uint)denseIndex >= (uint)tail || slot.Version <= 0 || slot.Version != handle.Version) return false;
 
-            var status = coldCorePtr[denseIndex].Status;
+            var status = (MotionStatus)statusPtr[denseIndex];
             return status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing;
         }
 
@@ -383,6 +550,7 @@ namespace LitMotion
         int TryCancelCore(MotionHandle handle, bool checkIsInSequence)
         {
             EnsurePipelineCompleted();
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) return 1;
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             if ((uint)denseIndex >= (uint)tail || slot.Version <= 0 || slot.Version != handle.Version)
@@ -391,7 +559,7 @@ namespace LitMotion
             }
 
             var c = coldCorePtr + denseIndex;
-            var status = c->Status;
+            var status = (MotionStatus)statusPtr[denseIndex];
 
             if (status is MotionStatus.None or MotionStatus.Canceled ||
                 (status is MotionStatus.Completed && !c->IsPreserved))
@@ -405,8 +573,8 @@ namespace LitMotion
             }
 
             c->Status = MotionStatus.Canceled;
+            statusPtr[denseIndex] = (byte)MotionStatus.Canceled;
             hasPendingRemovals = true;
-            isSteadyPlaying = false;
             stateVersion++;
             MotionManager.MarkBatchDirty();
 
@@ -421,12 +589,13 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal int GetDenseIndexVerified(MotionHandle handle, bool checkIsInSequence = true)
         {
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) Error.MotionNotExists();
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             if ((uint)denseIndex >= (uint)tail) Error.MotionNotExists();
 
             var c = coldCorePtr + denseIndex;
-            if (slot.Version <= 0 || slot.Version != handle.Version || c->Status == MotionStatus.None)
+            if (slot.Version <= 0 || slot.Version != handle.Version || statusPtr[denseIndex] == (byte)MotionStatus.None)
             {
                 Error.MotionNotExists();
             }
@@ -523,7 +692,7 @@ namespace LitMotion
             int denseIndex = GetDenseIndexVerified(handle, true);
             var c = coldCorePtr + denseIndex;
 
-            if (c->Status is not MotionStatus.Scheduled)
+            if ((MotionStatus)statusPtr[denseIndex] is not MotionStatus.Scheduled)
             {
                 Error.SequenceMotionNotScheduled();
             }
@@ -536,7 +705,6 @@ namespace LitMotion
 
             stateVersion++;
             MotionManager.MarkBatchDirty();
-            isSteadyPlaying = false;
             if (!c->IsInSequence)
             {
                 sequenceMotionCount++;
@@ -555,16 +723,18 @@ namespace LitMotion
                 EnsureManagedDataCapacity(slabCapacity);
             }
             ref var managedRef = ref managedDataArray[denseIndex];
-            ref var fastCb = ref fastCallbacks[denseIndex];
-            managedRef.UpdateAction = fastCb.Action;
-            if (fastCb.Action != null && fastCb.State != FastCallbackSentinels.NoState && fastCb.State != FastCallbackSentinels.MultiState)
+            var action = GetAction(denseIndex);
+            var state = GetState(denseIndex);
+            managedRef.UpdateAction = action;
+            if (action != null && state != FastCallbackSentinels.NoState && state != FastCallbackSentinels.MultiState)
             {
                 managedRef.StateCount = 1;
-                managedRef.State0 = fastCb.State;
+                managedRef.State0 = state;
             }
             return ref managedRef;
         }
 
+        internal abstract UpdateRunnerBase CreateUpdateRunner();
         public abstract bool TryComplete(MotionHandle handle, bool checkIsInSequence = true);
         public abstract void Complete(MotionHandle handle, bool checkIsInSequence = true);
         public abstract void SetTime(MotionHandle handle, double time, bool checkIsInSequence = true);
@@ -595,10 +765,15 @@ namespace LitMotion
         }
 
         public MotionStorage(int id)
-            : base(id, typeof(TOptions) != typeof(NoOptions), typeof(TOptions) == typeof(StringOptions), ResolveValueKind(), UpdateRunner<TValue, TOptions, TAdapter>.ResolveAdapterKind())
+            : base(id, typeof(TOptions) != typeof(NoOptions), typeof(TOptions) == typeof(StringOptions), ResolveValueKind(), MotionStorageHelper.ResolveAdapterKind(typeof(TAdapter)))
         {
             ReallocateSlab(InitialCapacity);
             UpdateRunnerNativeMemory.Register(this);
+        }
+
+        internal override UpdateRunnerBase CreateUpdateRunner()
+        {
+            return new UpdateRunner<TValue, TOptions, TAdapter>(this, initTime, initUnscaledTime, initRealtime);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -616,6 +791,10 @@ namespace LitMotion
             long offDurations = offset; offset = Align64(offset + (long)newCap * sizeof(float));
             long offInvDurations = offset; offset = Align64(offset + (long)newCap * sizeof(float));
             long offColdCore = offset; offset = Align64(offset + (long)newCap * sizeof(MotionColdCore));
+            long offStatus = offset; offset = Align64(offset + newCap);
+            long offEases = offset; offset = Align64(offset + newCap);
+            long offBindTargets = offset; offset = Align64(offset + newCap);
+            long offSparseLookup = offset; offset = Align64(offset + (long)newCap * sizeof(SparseIndex));
             long offStartValues = offset; offset = Align64(offset + (long)newCap * sizeof(TValue));
             long offEndValues = offset; offset = Align64(offset + (long)newCap * sizeof(TValue));
             long offOptions = offset;
@@ -633,6 +812,10 @@ namespace LitMotion
                 UnsafeUtility.MemCpy(newSlab + offDurations, durationsPtr, (long)copyCount * sizeof(float));
                 UnsafeUtility.MemCpy(newSlab + offInvDurations, invDurationsPtr, (long)copyCount * sizeof(float));
                 UnsafeUtility.MemCpy(newSlab + offColdCore, coldCorePtr, (long)copyCount * sizeof(MotionColdCore));
+                UnsafeUtility.MemCpy(newSlab + offStatus, statusPtr, copyCount);
+                UnsafeUtility.MemCpy(newSlab + offEases, easesPtr, copyCount);
+                UnsafeUtility.MemCpy(newSlab + offBindTargets, bindTargetsPtr, copyCount);
+                UnsafeUtility.MemCpy(newSlab + offSparseLookup, sparseIndexLookupPtr, (long)copyCount * sizeof(SparseIndex));
                 UnsafeUtility.MemCpy(newSlab + offStartValues, startValuesPtr, (long)copyCount * sizeof(TValue));
                 UnsafeUtility.MemCpy(newSlab + offEndValues, endValuesPtr, (long)copyCount * sizeof(TValue));
                 if (hasOpts)
@@ -655,6 +838,10 @@ namespace LitMotion
             durationsPtr = (float*)(newSlab + offDurations);
             invDurationsPtr = (float*)(newSlab + offInvDurations);
             coldCorePtr = (MotionColdCore*)(newSlab + offColdCore);
+            statusPtr = newSlab + offStatus;
+            easesPtr = newSlab + offEases;
+            bindTargetsPtr = newSlab + offBindTargets;
+            sparseIndexLookupPtr = (SparseIndex*)(newSlab + offSparseLookup);
             startValuesBytePtr = newSlab + offStartValues;
             endValuesBytePtr = newSlab + offEndValues;
             startValuesPtr = (TValue*)(newSlab + offStartValues);
@@ -675,6 +862,8 @@ namespace LitMotion
             slabHeaderPtr->DurationsPtr = durationsPtr;
             slabHeaderPtr->InvDurationsPtr = invDurationsPtr;
             slabHeaderPtr->ColdCorePtr = coldCorePtr;
+            slabHeaderPtr->StatusPtr = statusPtr;
+            slabHeaderPtr->EasesPtr = easesPtr;
             slabHeaderPtr->StartValuesPtr = startValuesBytePtr;
             slabHeaderPtr->EndValuesPtr = endValuesBytePtr;
             slabHeaderPtr->OptionsPtr = optionsBytePtr;
@@ -709,27 +898,23 @@ namespace LitMotion
         internal AnimationCurveData[] GetCurvesArray() => curvesArray;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal FastCallbackData[] GetFastCallbacksArray() => fastCallbacks;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal ManagedMotionData[] GetManagedDataArray() => managedDataArray;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void EnsureCapacity(int minimumCapacity)
         {
             EnsurePipelineCompleted();
+            sparseSetCore.EnsureCapacity(minimumCapacity);
+            PreallocateCallbackPages(minimumCapacity, valueKind == 0);
             if (minimumCapacity <= slabCapacity) return;
 
             int newCap = slabCapacity > 0 ? slabCapacity : InitialCapacity;
             while (newCap < minimumCapacity)
             {
-                newCap *= 2;
+                newCap = newCap < 65536 ? newCap * 4 : newCap * 2;
             }
 
-            sparseSetCore.EnsureCapacity(newCap);
-            ArrayHelper.EnsureCapacity(ref sparseIndexLookup, newCap);
             if (curvesArray != null) ArrayHelper.EnsureCapacity(ref curvesArray, newCap);
-            ArrayHelper.EnsureCapacity(ref fastCallbacks, newCap);
             if (managedDataArray != null) ArrayHelper.EnsureCapacity(ref managedDataArray, newCap);
             ReallocateSlab(newCap);
         }
@@ -737,7 +922,11 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.NoInlining)]
         void Grow()
         {
-            EnsureCapacity(tail + 1);
+            int newCap = slabCapacity < 65536 ? slabCapacity * 4 : slabCapacity * 2;
+            sparseSetCore.EnsureCapacity(newCap);
+            if (curvesArray != null) ArrayHelper.EnsureCapacity(ref curvesArray, newCap);
+            if (managedDataArray != null) ArrayHelper.EnsureCapacity(ref managedDataArray, newCap);
+            ReallocateSlab(newCap);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -747,14 +936,14 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void InitColdManagedOnCreate(MotionBuilderBufferBase buffer, int denseIndex)
+        void InitColdManagedOnCreate(byte builderFlags, byte stateCount, object state0, MotionBuilderCold cold, int denseIndex)
         {
             hasColdManaged = true;
             if (managedDataArray == null || managedDataArray.Length < slabCapacity)
             {
                 EnsureManagedDataCapacity(slabCapacity);
             }
-            MotionStorageHelper.InitializeColdManaged(buffer, ref managedDataArray[denseIndex]);
+            MotionStorageHelper.InitializeColdManagedFromBuilder(builderFlags, stateCount, state0, cold, ref managedDataArray[denseIndex]);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -776,20 +965,93 @@ namespace LitMotion
             return false;
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void InvokeImmediateCustomCurveBind1(MotionBuilderBuffer<TValue, TOptions> buffer, object state, object action)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        void WriteCoreFromBuilder(ref MotionBuilder<TValue, TOptions, TAdapter> builder, int currentTail)
         {
-            var progress = MotionStorageHelper.EvaluateCustomCurveZero(buffer.AnimationCurve);
+            byte extraFlags = 0;
+            if (isStringOptions && !CheckFastAsciiString(ref builder.startValue, ref builder.endValue, ref builder.options))
+            {
+                extraFlags = MotionStorageHelper.FlagNonFastAscii;
+                nonFastAsciiCount++;
+            }
+
+            float dur = builder.duration;
+            if ((builder.flags & MotionBuilderFlags.NonDefaultCore) == 0 && extraFlags == 0 && dur > 0f)
+            {
+                timesPtr[currentTail] = 0.0;
+                loopStartsPtr[currentTail] = 0.0;
+                durationsPtr[currentTail] = dur;
+                invDurationsPtr[currentTail] = 1f / dur;
+                statusPtr[currentTail] = (byte)MotionStatus.Scheduled;
+                easesPtr[currentTail] = 0;
+                coldCorePtr[currentTail] = new MotionColdCore
+                {
+                    PlaybackSpeed = 1f,
+                    Loops = 1,
+                    Status = MotionStatus.Scheduled,
+                };
+                return;
+            }
+
+            byte coreFlags = MotionStorageHelper.InitializeColdCoreGeneral(
+                dur,
+                builder.delay,
+                builder.loops,
+                builder.ease,
+                builder.timeKind,
+                builder.delayType,
+                builder.loopType,
+                extraFlags,
+                coldCorePtr + currentTail,
+                statusPtr + currentTail,
+                easesPtr + currentTail,
+                timesPtr + currentTail,
+                loopStartsPtr + currentTail,
+                durationsPtr + currentTail,
+                invDurationsPtr + currentTail);
+
+            if ((coreFlags & (MotionStorageHelper.FlagNonStandardCore | MotionStorageHelper.FlagNonRestartLoop)) != 0)
+            {
+                if ((coreFlags & MotionStorageHelper.FlagNonStandardCore) != 0) nonStandardCoreCount++;
+                if ((coreFlags & MotionStorageHelper.FlagNonRestartLoop) != 0) nonRestartCount++;
+            }
+
+            if (builder.ease == Ease.CustomAnimationCurve)
+            {
+                InitCustomCurve(builder.cold.AnimationCurve, currentTail);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void InvokeImmediateCustomCurveBind1(ref MotionBuilder<TValue, TOptions, TAdapter> builder, object state, object action)
+        {
+            var progress = MotionStorageHelper.EvaluateCustomCurveZero(builder.cold.AnimationCurve);
             var evalResult = default(TAdapter).Evaluate(
-                ref buffer.StartValue,
-                ref buffer.EndValue,
-                ref buffer.Options,
+                ref builder.startValue,
+                ref builder.endValue,
+                ref builder.options,
                 new MotionEvaluationContext
                 {
                     Progress = progress,
                     Time = 0.0,
                 });
-            FastCallbackData.InvokeSingleState(action, state, in evalResult, this);
+            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(evalResult, state);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void InvokeImmediateCustomCurveTransform(ref MotionBuilder<TValue, TOptions, TAdapter> builder, Transform transform, byte targetKind)
+        {
+            var progress = MotionStorageHelper.EvaluateCustomCurveZero(builder.cold.AnimationCurve);
+            var evalResult = default(TAdapter).Evaluate(
+                ref builder.startValue,
+                ref builder.endValue,
+                ref builder.options,
+                new MotionEvaluationContext
+                {
+                    Progress = progress,
+                    Time = 0.0,
+                });
+            MotionCallbackInvoke.InvokeTransform(transform, targetKind, in evalResult);
         }
 
         public MotionHandle CreateBind1(ref MotionBuilder<TValue, TOptions, TAdapter> builder, object state, object action)
@@ -802,115 +1064,63 @@ namespace LitMotion
                 Grow();
             }
 
-            var buffer = builder.buffer;
-
-            startValuesPtr[currentTail] = buffer.StartValue;
-            endValuesPtr[currentTail] = buffer.EndValue;
-
+            startValuesPtr[currentTail] = builder.startValue;
+            endValuesPtr[currentTail] = builder.endValue;
             if (hasOptions)
             {
-                optionsPtr[currentTail] = buffer.Options;
+                optionsPtr[currentTail] = builder.options;
             }
 
-            byte extraFlags = 0;
-            if (isStringOptions && !CheckFastAsciiString(ref buffer.StartValue, ref buffer.EndValue, ref buffer.Options))
-            {
-                extraFlags = MotionStorageHelper.FlagNonFastAscii;
-                nonFastAsciiCount++;
-            }
-
-            byte coreFlags = MotionStorageHelper.InitializeColdCore(
-                buffer,
-                extraFlags,
-                coldCorePtr + currentTail,
-                timesPtr + currentTail,
-                loopStartsPtr + currentTail,
-                durationsPtr + currentTail,
-                invDurationsPtr + currentTail);
-
-            if ((coreFlags & (MotionStorageHelper.FlagNonStandardCore | MotionStorageHelper.FlagNonRestartLoop)) != 0)
-            {
-                if ((coreFlags & MotionStorageHelper.FlagNonStandardCore) != 0) nonStandardCoreCount++;
-                if ((coreFlags & MotionStorageHelper.FlagNonRestartLoop) != 0) nonRestartCount++;
-            }
-
-            isSteadyPlaying = false;
+            WriteCoreFromBuilder(ref builder, currentTail);
             MotionManager.MarkBatchDirty();
 
-            byte easeByte = (byte)buffer.Ease;
-            if (currentTail == 0)
-            {
-                uniformEase = easeByte;
-            }
-            else if (uniformEase != easeByte)
-            {
-                uniformEase = 0xFF;
-            }
-
-            if (easeByte == (byte)Ease.CustomAnimationCurve)
-            {
-                InitCustomCurve(buffer.AnimationCurve, currentTail);
-            }
-
-            ref var fastCb = ref fastCallbacks[currentTail];
+            bindTargetsPtr[currentTail] = 0;
             if (action != null)
             {
-                fastCb.Action = action;
-                fastCb.State = state;
+                SetStateAndAction(currentTail, state, action);
             }
 
-            if (buffer.HasDirtyRefs || buffer.HasDirtyValues)
+            byte bFlags = builder.flags;
+            var bCold = builder.cold;
+            if (bCold != null || (bFlags & (MotionBuilderFlags.CancelOnError | MotionBuilderFlags.SkipValuesDuringDelay)) != 0)
             {
-                if (MotionStorageHelper.HasColdManagedData(buffer))
+                if (MotionStorageHelper.HasColdManagedFromBuilder(bFlags, 1, bCold))
                 {
-                    InitColdManagedOnCreate(buffer, currentTail);
+                    InitColdManagedOnCreate(bFlags, 1, state, bCold, currentTail);
                 }
             }
 
-            if (buffer.ImmediateBind && action != null)
+            if ((bFlags & MotionBuilderFlags.ImmediateBind) != 0 && action != null)
             {
-                if (easeByte != (byte)Ease.CustomAnimationCurve)
+                if (builder.ease != Ease.CustomAnimationCurve)
                 {
                     short ak = adapterKind;
                     if (ak == 1)
                     {
-                        float s0 = *(float*)UnsafeUtility.AddressOf(ref buffer.StartValue);
-                        float e0 = *(float*)UnsafeUtility.AddressOf(ref buffer.EndValue);
+                        float s0 = *(float*)UnsafeUtility.AddressOf(ref builder.startValue);
+                        float e0 = *(float*)UnsafeUtility.AddressOf(ref builder.endValue);
                         float v0 = s0 + 0f * (e0 - s0);
                         UnsafeUtility.As<object, Action<float, object>>(ref action)(v0, state);
-                    }
-                    else if (ak == 6)
-                    {
-                        Vector3 s0 = *(Vector3*)UnsafeUtility.AddressOf(ref buffer.StartValue);
-                        Vector3 e0 = *(Vector3*)UnsafeUtility.AddressOf(ref buffer.EndValue);
-                        Vector3 v0 = new Vector3(
-                            s0.x + 0f * (e0.x - s0.x),
-                            s0.y + 0f * (e0.y - s0.y),
-                            s0.z + 0f * (e0.z - s0.z));
-                        if (action == knownDel0) UnsafeUtility.As<object, Transform>(ref state).position = v0;
-                        else if (action == knownDel1) UnsafeUtility.As<object, Transform>(ref state).localPosition = v0;
-                        else if (action == knownDel2) UnsafeUtility.As<object, Transform>(ref state).localScale = v0;
-                        else UnsafeUtility.As<object, Action<Vector3, object>>(ref action)(v0, state);
                     }
                     else
                     {
                         var evalResult = default(TAdapter).Evaluate(
-                            ref buffer.StartValue,
-                            ref buffer.EndValue,
-                            ref buffer.Options,
+                            ref builder.startValue,
+                            ref builder.endValue,
+                            ref builder.options,
                             default);
-                        FastCallbackData.InvokeSingleState(action, state, in evalResult, this);
+                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(evalResult, state);
                     }
                 }
                 else
                 {
-                    InvokeImmediateCustomCurveBind1(buffer, state, action);
+                    InvokeImmediateCustomCurveBind1(ref builder, state, action);
                 }
             }
 
             var allocTail = tail;
             var sparseIndex = sparseSetCore.Alloc(allocTail);
-            sparseIndexLookup[allocTail] = sparseIndex;
+            sparseIndexLookupPtr[allocTail] = sparseIndex;
             tail = allocTail + 1;
             if (action != null) updateActionCount++;
 
@@ -922,7 +1132,7 @@ namespace LitMotion
             };
         }
 
-        public MotionHandle Create(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
+        public MotionHandle CreateTransform(ref MotionBuilder<TValue, TOptions, TAdapter> builder, Transform transform, byte targetKind)
         {
             if (activePipelineRunner != null) activePipelineRunner.CompleteActivePipeline();
 
@@ -932,104 +1142,153 @@ namespace LitMotion
                 Grow();
             }
 
-            var buffer = builder.buffer;
-
-            startValuesPtr[currentTail] = buffer.StartValue;
-            endValuesPtr[currentTail] = buffer.EndValue;
-
+            startValuesPtr[currentTail] = builder.startValue;
+            endValuesPtr[currentTail] = builder.endValue;
             if (hasOptions)
             {
-                optionsPtr[currentTail] = buffer.Options;
+                optionsPtr[currentTail] = builder.options;
             }
 
-            byte extraFlags = 0;
-            if (isStringOptions && !CheckFastAsciiString(ref buffer.StartValue, ref buffer.EndValue, ref buffer.Options))
-            {
-                extraFlags = MotionStorageHelper.FlagNonFastAscii;
-                nonFastAsciiCount++;
-            }
-
-            byte coreFlags = MotionStorageHelper.InitializeColdCore(
-                buffer,
-                extraFlags,
-                coldCorePtr + currentTail,
-                timesPtr + currentTail,
-                loopStartsPtr + currentTail,
-                durationsPtr + currentTail,
-                invDurationsPtr + currentTail);
-
-            if ((coreFlags & (MotionStorageHelper.FlagNonStandardCore | MotionStorageHelper.FlagNonRestartLoop)) != 0)
-            {
-                if ((coreFlags & MotionStorageHelper.FlagNonStandardCore) != 0) nonStandardCoreCount++;
-                if ((coreFlags & MotionStorageHelper.FlagNonRestartLoop) != 0) nonRestartCount++;
-            }
-
-            isSteadyPlaying = false;
+            WriteCoreFromBuilder(ref builder, currentTail);
             MotionManager.MarkBatchDirty();
 
-            byte easeByte = (byte)buffer.Ease;
-            if (currentTail == 0)
+            bindTargetsPtr[currentTail] = targetKind;
+            SetStateOnly(currentTail, transform);
+
+            byte bFlags = builder.flags;
+            var bCold = builder.cold;
+            if (bCold != null || (bFlags & (MotionBuilderFlags.CancelOnError | MotionBuilderFlags.SkipValuesDuringDelay)) != 0)
             {
-                uniformEase = easeByte;
-            }
-            else if (uniformEase != easeByte)
-            {
-                uniformEase = 0xFF;
+                if (MotionStorageHelper.HasColdManagedFromBuilder(bFlags, 1, bCold))
+                {
+                    InitColdManagedOnCreate(bFlags, 1, transform, bCold, currentTail);
+                }
             }
 
-            if (easeByte == (byte)Ease.CustomAnimationCurve)
+            if ((bFlags & MotionBuilderFlags.ImmediateBind) != 0)
             {
-                InitCustomCurve(buffer.AnimationCurve, currentTail);
+                if (builder.ease != Ease.CustomAnimationCurve)
+                {
+                    short ak = adapterKind;
+                    if (ak == 6)
+                    {
+                        Vector3 s0 = *(Vector3*)UnsafeUtility.AddressOf(ref builder.startValue);
+                        Vector3 e0 = *(Vector3*)UnsafeUtility.AddressOf(ref builder.endValue);
+                        Vector3 v0 = new Vector3(
+                            s0.x + 0f * (e0.x - s0.x),
+                            s0.y + 0f * (e0.y - s0.y),
+                            s0.z + 0f * (e0.z - s0.z));
+                        if (targetKind == TransformBindTarget.Position) transform.position = v0;
+                        else if (targetKind == TransformBindTarget.LocalPosition) transform.localPosition = v0;
+                        else transform.localScale = v0;
+                    }
+                    else
+                    {
+                        var evalResult = default(TAdapter).Evaluate(
+                            ref builder.startValue,
+                            ref builder.endValue,
+                            ref builder.options,
+                            default);
+                        MotionCallbackInvoke.InvokeTransform(transform, targetKind, in evalResult);
+                    }
+                }
+                else
+                {
+                    InvokeImmediateCustomCurveTransform(ref builder, transform, targetKind);
+                }
             }
 
-            var updateAction = buffer.UpdateAction;
-            ref var fastCb = ref fastCallbacks[currentTail];
+            var allocTail = tail;
+            var sparseIndex = sparseSetCore.Alloc(allocTail);
+            sparseIndexLookupPtr[allocTail] = sparseIndex;
+            tail = allocTail + 1;
+            updateActionCount++;
+            transformBindCount++;
+
+            return new MotionHandle()
+            {
+                Index = sparseIndex.Index,
+                Version = sparseIndex.Version,
+                StorageId = Id
+            };
+        }
+
+        public MotionHandle Create(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
+        {
+            if (builder.transformTarget != 0)
+            {
+                return CreateTransform(ref builder, (Transform)builder.tempState0, builder.transformTarget);
+            }
+
+            if (activePipelineRunner != null) activePipelineRunner.CompleteActivePipeline();
+
+            var currentTail = tail;
+            if ((uint)currentTail >= (uint)slabCapacity)
+            {
+                Grow();
+            }
+
+            startValuesPtr[currentTail] = builder.startValue;
+            endValuesPtr[currentTail] = builder.endValue;
+            if (hasOptions)
+            {
+                optionsPtr[currentTail] = builder.options;
+            }
+
+            WriteCoreFromBuilder(ref builder, currentTail);
+            MotionManager.MarkBatchDirty();
+
+            bindTargetsPtr[currentTail] = 0;
+            var updateAction = builder.tempAction;
+            byte sc = builder.stateCount;
+            object storedState = null;
             if (updateAction != null)
             {
-                fastCb.Action = updateAction;
-                var stateCount = buffer.StateCount;
-                if (stateCount == 1)
+                if (sc == 1)
                 {
-                    fastCb.State = buffer.State0;
+                    storedState = builder.tempState0;
                 }
-                else if (stateCount == 0)
+                else if (sc == 0)
                 {
-                    fastCb.State = FastCallbackSentinels.NoState;
+                    storedState = FastCallbackSentinels.NoState;
                     nonSingleStateCount++;
                     zeroStateCount++;
                 }
                 else
                 {
-                    fastCb.State = FastCallbackSentinels.MultiState;
+                    storedState = FastCallbackSentinels.MultiState;
                     nonSingleStateCount++;
                 }
+                SetStateAndAction(currentTail, storedState, updateAction);
             }
 
-            if (MotionStorageHelper.HasColdManagedData(buffer))
+            byte bFlags = builder.flags;
+            var bCold = builder.cold;
+            if (MotionStorageHelper.HasColdManagedFromBuilder(bFlags, sc, bCold))
             {
-                InitColdManagedOnCreate(buffer, currentTail);
+                InitColdManagedOnCreate(bFlags, sc, builder.tempState0, bCold, currentTail);
             }
 
-            if (buffer.ImmediateBind && updateAction != null)
+            if ((bFlags & MotionBuilderFlags.ImmediateBind) != 0 && updateAction != null)
             {
-                var progress = easeByte == (byte)Ease.CustomAnimationCurve
-                    ? MotionStorageHelper.EvaluateCustomCurveZero(buffer.AnimationCurve)
+                var progress = builder.ease == Ease.CustomAnimationCurve
+                    ? MotionStorageHelper.EvaluateCustomCurveZero(bCold.AnimationCurve)
                     : 0f;
                 var evalResult = default(TAdapter).Evaluate(
-                    ref buffer.StartValue,
-                    ref buffer.EndValue,
-                    ref buffer.Options,
+                    ref builder.startValue,
+                    ref builder.endValue,
+                    ref builder.options,
                     new MotionEvaluationContext
                     {
                         Progress = progress,
                         Time = 0.0,
                     });
-                fastCb.Invoke(updateAction, in evalResult, managedDataArray, currentTail, this);
+                MotionCallbackInvoke.InvokeGeneral(updateAction, storedState, 0, in evalResult, managedDataArray, currentTail);
             }
 
             var allocTail = tail;
             var sparseIndex = sparseSetCore.Alloc(allocTail);
-            sparseIndexLookup[allocTail] = sparseIndex;
+            sparseIndexLookupPtr[allocTail] = sparseIndex;
             tail = allocTail + 1;
             if (updateAction != null) updateActionCount++;
 
@@ -1045,21 +1304,29 @@ namespace LitMotion
         {
             var newTail = tail - 1;
             tail = newTail;
-            if (newTail == 0) isSteadyPlaying = false;
 
-            ref var removedCb = ref fastCallbacks[denseIndex];
-            if (removedCb.Action != null)
+            byte removedTarget = bindTargetsPtr[denseIndex];
+            if (removedTarget != 0)
             {
                 updateActionCount--;
-                var st = removedCb.State;
-                if (st == FastCallbackSentinels.NoState)
+                transformBindCount--;
+            }
+            else
+            {
+                var removedAction = GetAction(denseIndex);
+                if (removedAction != null)
                 {
-                    nonSingleStateCount--;
-                    zeroStateCount--;
-                }
-                else if (st == FastCallbackSentinels.MultiState)
-                {
-                    nonSingleStateCount--;
+                    updateActionCount--;
+                    var st = GetState(denseIndex);
+                    if (st == FastCallbackSentinels.NoState)
+                    {
+                        nonSingleStateCount--;
+                        zeroStateCount--;
+                    }
+                    else if (st == FastCallbackSentinels.MultiState)
+                    {
+                        nonSingleStateCount--;
+                    }
                 }
             }
 
@@ -1080,7 +1347,7 @@ namespace LitMotion
                 if ((cFlags & MotionStorageHelper.FlagNonFastAscii) != 0) nonFastAsciiCount--;
             }
 
-            var prevSparseIndex = sparseIndexLookup[denseIndex];
+            var prevSparseIndex = sparseIndexLookupPtr[denseIndex];
 
             if (denseIndex != newTail)
             {
@@ -1089,6 +1356,9 @@ namespace LitMotion
                 durationsPtr[denseIndex] = durationsPtr[newTail];
                 invDurationsPtr[denseIndex] = invDurationsPtr[newTail];
                 coldCorePtr[denseIndex] = coldCorePtr[newTail];
+                statusPtr[denseIndex] = statusPtr[newTail];
+                easesPtr[denseIndex] = easesPtr[newTail];
+                bindTargetsPtr[denseIndex] = bindTargetsPtr[newTail];
                 startValuesPtr[denseIndex] = startValuesPtr[newTail];
                 endValuesPtr[denseIndex] = endValuesPtr[newTail];
                 if (hasOptions) optionsPtr[denseIndex] = optionsPtr[newTail];
@@ -1097,14 +1367,34 @@ namespace LitMotion
                 {
                     (curvesArray[denseIndex], curvesArray[newTail]) = (curvesArray[newTail], curvesArray[denseIndex]);
                 }
-                fastCallbacks[denseIndex] = fastCallbacks[newTail];
+
+                int tailP = newTail >> PageShift;
+                int tailOff = newTail & PageMask;
+                var tailSPage = statePages[tailP];
+                object movedState = tailSPage?[tailOff];
+                if (movedState != null || statePages[denseIndex >> PageShift] != null)
+                {
+                    SetStateOnly(denseIndex, movedState);
+                }
+                if (actionPages != null)
+                {
+                    var tailAPage = tailP < actionPages.Length ? actionPages[tailP] : null;
+                    object movedAction = tailAPage?[tailOff];
+                    int dstP = denseIndex >> PageShift;
+                    if (movedAction != null || (dstP < actionPages.Length && actionPages[dstP] != null))
+                    {
+                        if (dstP >= actionPages.Length) GrowPageSpine(ref actionPages, dstP);
+                        (actionPages[dstP] ?? AllocatePage(actionPages, dstP))[denseIndex & PageMask] = movedAction;
+                    }
+                }
+
                 if (hasColdManaged && managedDataArray != null)
                 {
                     managedDataArray[denseIndex] = managedDataArray[newTail];
                 }
 
-                var currentSparseIndex = sparseIndexLookup[newTail];
-                sparseIndexLookup[denseIndex] = currentSparseIndex;
+                var currentSparseIndex = sparseIndexLookupPtr[newTail];
+                sparseIndexLookupPtr[denseIndex] = currentSparseIndex;
 
                 if (currentSparseIndex.Version != 0)
                 {
@@ -1113,7 +1403,16 @@ namespace LitMotion
                 }
             }
 
-            fastCallbacks[newTail] = default;
+            int clearP = newTail >> PageShift;
+            int clearOff = newTail & PageMask;
+            if (clearP < statePages.Length && statePages[clearP] != null)
+            {
+                statePages[clearP][clearOff] = null;
+            }
+            if (actionPages != null && clearP < actionPages.Length && actionPages[clearP] != null)
+            {
+                actionPages[clearP][clearOff] = null;
+            }
             if (hasColdManaged && managedDataArray != null)
             {
                 managedDataArray[newTail] = default;
@@ -1149,7 +1448,7 @@ namespace LitMotion
 
             for (int i = 0; i < length; i++)
             {
-                ptr[i] = sparseIndexLookup[ptr[i]].Index;
+                ptr[i] = sparseIndexLookupPtr[ptr[i]].Index;
             }
 
             for (int i = length - 1; i >= 0; i--)
@@ -1161,11 +1460,11 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.NoInlining)]
         void RemoveAllFull(int count)
         {
-            sparseSetCore.FreeBatch(sparseIndexLookup, count);
+            sparseSetCore.FreeBatch(sparseIndexLookupPtr, count);
 
             if (updateActionCount > 0)
             {
-                fastCallbacks.AsSpan(0, count).Clear();
+                ClearCallbackPages(count);
             }
             if (hasColdManaged)
             {
@@ -1174,6 +1473,7 @@ namespace LitMotion
             }
             tail = 0;
             updateActionCount = 0;
+            transformBindCount = 0;
             sequenceMotionCount = 0;
             nonStandardCoreCount = 0;
             nonRestartCount = 0;
@@ -1181,9 +1481,7 @@ namespace LitMotion
             nonSingleStateCount = 0;
             zeroStateCount = 0;
             nonFastAsciiCount = 0;
-            uniformEase = 0;
             hasPendingRemovals = false;
-            isSteadyPlaying = false;
         }
 
         public override bool TryComplete(MotionHandle handle, bool checkIsInSequence = true)
@@ -1221,6 +1519,7 @@ namespace LitMotion
         int TryCompleteCore(MotionHandle handle, bool checkIsInSequence)
         {
             EnsurePipelineCompleted();
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) return 1;
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
 
@@ -1231,7 +1530,7 @@ namespace LitMotion
 
             var c = coldCorePtr + denseIndex;
 
-            if (c->Status is MotionStatus.None or MotionStatus.Canceled or MotionStatus.Completed)
+            if ((MotionStatus)statusPtr[denseIndex] is MotionStatus.None or MotionStatus.Canceled or MotionStatus.Completed)
             {
                 return 2;
             }
@@ -1248,7 +1547,6 @@ namespace LitMotion
 
             stateVersion++;
             MotionManager.MarkBatchDirty();
-            isSteadyPlaying = false;
             if (!c->IsPreserved) hasPendingRemovals = true;
 
             float progress;
@@ -1260,6 +1558,7 @@ namespace LitMotion
             {
                 progress = CompleteWithCustomCurve(c, denseIndex);
             }
+            statusPtr[denseIndex] = (byte)MotionStatus.Completed;
 
             TOptions defaultOpts = default;
             ref var optRef = ref (hasOptions ? ref optionsPtr[denseIndex] : ref defaultOpts);
@@ -1273,11 +1572,11 @@ namespace LitMotion
                     Time = timesPtr[denseIndex],
                 });
 
-            ref var fastCb = ref fastCallbacks[denseIndex];
-            var action = fastCb.Action;
-            if (action != null)
+            byte bt = bindTargetsPtr[denseIndex];
+            var action = bt == 0 ? GetAction(denseIndex) : null;
+            if (bt != 0 || action != null)
             {
-                InvokeCompleteUpdate(ref fastCb, action, in result, denseIndex);
+                InvokeCompleteUpdate(action, GetState(denseIndex), bt, in result, denseIndex);
             }
 
             if (hasColdManaged)
@@ -1300,11 +1599,11 @@ namespace LitMotion
             managedData.InvokeOnComplete();
         }
 
-        void InvokeCompleteUpdate(ref FastCallbackData fastCb, object action, in TValue result, int denseIndex)
+        void InvokeCompleteUpdate(object action, object state, byte bindTarget, in TValue result, int denseIndex)
         {
             try
             {
-                fastCb.Invoke(action, in result, managedDataArray, denseIndex, this);
+                MotionCallbackInvoke.InvokeGeneral(action, state, bindTarget, in result, managedDataArray, denseIndex);
             }
             catch (Exception ex)
             {
@@ -1315,6 +1614,7 @@ namespace LitMotion
         public override void SetTime(MotionHandle handle, double time, bool checkIsInSequence = true)
         {
             EnsurePipelineCompleted();
+            if (!sparseSetCore.IsIndexInRange(handle.Index)) Error.MotionNotExists();
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
             var denseIndex = slot.DenseIndex;
             if ((uint)denseIndex >= (uint)tail || slot.Version <= 0 || slot.Version != handle.Version)
@@ -1331,7 +1631,6 @@ namespace LitMotion
 
             stateVersion++;
             MotionManager.MarkBatchDirty();
-            isSteadyPlaying = false;
 
             float progress;
             if (curvesArray == null)
@@ -1344,6 +1643,7 @@ namespace LitMotion
             }
 
             var status = c->Status;
+            statusPtr[denseIndex] = (byte)status;
             if (status == MotionStatus.Completed && !c->IsPreserved)
             {
                 hasPendingRemovals = true;
@@ -1366,13 +1666,13 @@ namespace LitMotion
             if (status is MotionStatus.Playing or MotionStatus.Completed ||
                 (status == MotionStatus.Delayed && (!hasCold || !managedDataArray[denseIndex].SkipValuesDuringDelay)))
             {
-                ref var fastCb = ref fastCallbacks[denseIndex];
-                var action = fastCb.Action;
-                if (action != null)
+                byte bt = bindTargetsPtr[denseIndex];
+                var action = bt == 0 ? GetAction(denseIndex) : null;
+                if (bt != 0 || action != null)
                 {
                     try
                     {
-                        fastCb.Invoke(action, in result, managedDataArray, denseIndex, this);
+                        MotionCallbackInvoke.InvokeGeneral(action, GetState(denseIndex), bt, in result, managedDataArray, denseIndex);
                     }
                     catch (Exception ex)
                     {
@@ -1407,8 +1707,8 @@ namespace LitMotion
                 if (managedData.CancelOnError)
                 {
                     coldCorePtr[denseIndex].Status = MotionStatus.Canceled;
+                    statusPtr[denseIndex] = (byte)MotionStatus.Canceled;
                     hasPendingRemovals = true;
-                    isSteadyPlaying = false;
                     MotionManager.MarkBatchDirty();
                     managedData.OnCancelAction?.Invoke();
                     return false;
@@ -1440,7 +1740,7 @@ namespace LitMotion
                 Loops = c->Loops,
                 LoopType = c->LoopType,
                 Ease = c->Ease,
-                Status = c->Status,
+                Status = (MotionStatus)statusPtr[denseIndex],
                 Time = timesPtr[denseIndex],
                 CompletedLoops = c->CompletedLoops,
                 PlaybackSpeed = c->PlaybackSpeed,
@@ -1457,7 +1757,7 @@ namespace LitMotion
             {
                 if (updateActionCount > 0)
                 {
-                    fastCallbacks.AsSpan(0, currentTail).Clear();
+                    ClearCallbackPages(currentTail);
                 }
                 if (hasColdManaged)
                 {
@@ -1472,6 +1772,7 @@ namespace LitMotion
             }
             hasColdManaged = false;
             updateActionCount = 0;
+            transformBindCount = 0;
             sequenceMotionCount = 0;
             nonStandardCoreCount = 0;
             nonRestartCount = 0;
@@ -1479,9 +1780,7 @@ namespace LitMotion
             nonSingleStateCount = 0;
             zeroStateCount = 0;
             nonFastAsciiCount = 0;
-            uniformEase = 0;
             hasPendingRemovals = false;
-            isSteadyPlaying = false;
             stateVersion++;
             MotionManager.MarkBatchDirty();
         }
@@ -1489,6 +1788,7 @@ namespace LitMotion
         public override void Dispose()
         {
             EnsurePipelineCompleted();
+            sparseSetCore.Dispose();
             if (slabPtr != null)
             {
                 UnsafeUtility.Free(slabPtr, Allocator.Persistent);
@@ -1501,6 +1801,10 @@ namespace LitMotion
                 durationsPtr = null;
                 invDurationsPtr = null;
                 coldCorePtr = null;
+                statusPtr = null;
+                easesPtr = null;
+                bindTargetsPtr = null;
+                sparseIndexLookupPtr = null;
                 startValuesBytePtr = null;
                 endValuesBytePtr = null;
                 optionsBytePtr = null;

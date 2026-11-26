@@ -19,10 +19,10 @@ namespace LitMotion
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
             var subject = new Subject<TValue>();
-            builder.SetCallbackData(subject, static (x, subject) => subject.OnNext(x));
-            builder.buffer.OnCompleteAction += () => subject.OnCompleted();
-            builder.buffer.OnCancelAction += () => subject.OnCompleted();
-            builder.ScheduleMotion();
+            builder
+                .WithOnComplete(() => subject.OnCompleted())
+                .WithOnCancel(() => subject.OnCompleted())
+                .Bind(subject, static (x, subject) => subject.OnNext(x));
             return subject;
         }
 
