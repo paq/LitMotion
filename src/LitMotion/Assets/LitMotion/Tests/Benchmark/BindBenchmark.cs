@@ -11,6 +11,7 @@ namespace LitMotion.Tests.Benchmark
     public class BindBenchmark
     {
         CompositeMotionHandle handles = new(25000);
+        static readonly object StateObj = new();
 
         [OneTimeSetUp]
         public void OneTimeSetUp()
@@ -21,6 +22,59 @@ namespace LitMotion.Tests.Benchmark
         [TearDown]
         public void TearDown()
         {
+            handles.Cancel();
+        }
+
+        [Test]
+        [Performance]
+        public void Benchmark_Bind_State_StartUp()
+        {
+            BenchmarkHelper.MeasureStartUp(() =>
+            {
+                LMotion.Create(0f, 1f, 3f)
+                    .Bind(StateObj, static (x, s) =>
+                    {
+                        DoNothingObj(x, s);
+                    })
+                    .AddTo(handles);
+            }, () => handles.Cancel());
+        }
+
+        [UnityTest]
+        [Performance]
+        public IEnumerator Benchmark_Bind_State_Update()
+        {
+            return BenchmarkHelper.MeasureUpdate(() =>
+            {
+                for (int i = 0; i < 10000; i++)
+                {
+                    LMotion.Create(0f, 1f, 3f)
+                        .Bind(StateObj, static (x, s) =>
+                        {
+                            DoNothingObj(x, s);
+                        })
+                        .AddTo(handles);
+                }
+            });
+        }
+
+        [Test]
+        [Performance]
+        public void Benchmark_Bind_State_GC()
+        {
+            BenchmarkHelper.MeasureGC(() =>
+            {
+                for (int i = 0; i < 10000; i++)
+                {
+                    LMotion.Create(0f, 1f, 3f)
+                        .Bind(StateObj, static (x, s) =>
+                        {
+                            DoNothingObj(x, s);
+                        })
+                        .AddTo(handles);
+                }
+            });
+
             handles.Cancel();
         }
 
@@ -224,6 +278,9 @@ namespace LitMotion.Tests.Benchmark
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void DoNothing(float value, int state) { }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void DoNothingObj(float value, object state) { }
 
         static void BindAction(float value, Box<int> state, Action<float, int> action)
         {
