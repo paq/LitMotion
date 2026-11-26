@@ -288,7 +288,6 @@ namespace LitMotion.Extensions
             Error.IsNull(text);
             return builder.Bind(text, static (x, target) =>
             {
-                var enumerator = x.GetEnumerator();
                 var length = 0;
                 var buffer = ArrayPool<char>.Shared.Rent(64);
                 fixed (char* c = buffer)
@@ -318,7 +317,6 @@ namespace LitMotion.Extensions
             Error.IsNull(text);
             return builder.Bind(text, static (x, target) =>
             {
-                var enumerator = x.GetEnumerator();
                 var length = 0;
                 var buffer = ArrayPool<char>.Shared.Rent(128);
                 fixed (char* c = buffer)
@@ -348,7 +346,6 @@ namespace LitMotion.Extensions
             Error.IsNull(text);
             return builder.Bind(text, static (x, target) =>
             {
-                var enumerator = x.GetEnumerator();
                 var length = 0;
                 var buffer = ArrayPool<char>.Shared.Rent(256);
                 fixed (char* c = buffer)
@@ -378,7 +375,6 @@ namespace LitMotion.Extensions
             Error.IsNull(text);
             return builder.Bind(text, static (x, target) =>
             {
-                var enumerator = x.GetEnumerator();
                 var length = 0;
                 var buffer = ArrayPool<char>.Shared.Rent(1024);
                 fixed (char* c = buffer)
@@ -408,7 +404,6 @@ namespace LitMotion.Extensions
             Error.IsNull(text);
             return builder.Bind(text, static (x, target) =>
             {
-                var enumerator = x.GetEnumerator();
                 var length = 0;
                 var buffer = ArrayPool<char>.Shared.Rent(8192);
                 fixed (char* c = buffer)

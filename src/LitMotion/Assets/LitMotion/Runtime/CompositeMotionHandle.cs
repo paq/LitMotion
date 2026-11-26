@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 
 namespace LitMotion
 {
@@ -18,7 +19,7 @@ namespace LitMotion
         {
             if (capacity < 0)
             {
-                throw new ArgumentOutOfRangeException("capacity");
+                Error.ArgumentOutOfRange("capacity");
             }
             
             handleList = new(capacity);
@@ -29,12 +30,14 @@ namespace LitMotion
         /// </summary>
         public void Cancel()
         {
-            for (int i = 0; i < handleList.Count; i++)
+            var list = handleList;
+            var count = list.Count;
+            for (int i = 0; i < count; i++)
             {
-                var handle = handleList[i];
+                var handle = list[i];
                 if (handle.IsActive()) handle.Cancel();
             }
-            handleList.Clear();
+            list.Clear();
         }
 
         /// <summary>
@@ -42,18 +45,21 @@ namespace LitMotion
         /// </summary>
         public void Complete()
         {
-            for (int i = 0; i < handleList.Count; i++)
+            var list = handleList;
+            var count = list.Count;
+            for (int i = 0; i < count; i++)
             {
-                var handle = handleList[i];
+                var handle = list[i];
                 if (handle.IsActive()) handle.Complete();
             }
-            handleList.Clear();
+            list.Clear();
         }
 
         /// <summary>
         /// Add motion handle.
         /// </summary>
         /// <param name="handle">Motion handle</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(MotionHandle handle)
         {
             handleList.Add(handle);

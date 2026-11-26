@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using LitMotion.Adapters;
 
@@ -17,6 +18,7 @@ namespace LitMotion
             /// <param name="strength">Vibration strength</param>
             /// <param name="duration">Duration</param>
             /// <returns>Created motion builder</returns>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static MotionBuilder<float, ShakeOptions, FloatShakeMotionAdapter> Create(float startValue, float strength, float duration)
             {
                 return Create<float, ShakeOptions, FloatShakeMotionAdapter>(startValue, strength, duration)
@@ -30,6 +32,7 @@ namespace LitMotion
             /// <param name="strength">Vibration strength</param>
             /// <param name="duration">Duration</param>
             /// <returns>Created motion builder</returns>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static MotionBuilder<Vector2, ShakeOptions, Vector2ShakeMotionAdapter> Create(Vector2 startValue, Vector2 strength, float duration)
             {
                 return Create<Vector2, ShakeOptions, Vector2ShakeMotionAdapter>(startValue, strength, duration)
@@ -43,6 +46,7 @@ namespace LitMotion
             /// <param name="strength">Vibration strength</param>
             /// <param name="duration">Duration</param>
             /// <returns>Created motion builder</returns>
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static MotionBuilder<Vector3, ShakeOptions, Vector3ShakeMotionAdapter> Create(Vector3 startValue, Vector3 strength, float duration)
             {
                 return Create<Vector3, ShakeOptions, Vector3ShakeMotionAdapter>(startValue, strength, duration)

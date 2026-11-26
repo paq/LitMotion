@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using LitMotion.Collections;
 using Unity.Collections;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
@@ -45,6 +47,7 @@ namespace LitMotion
 
         readonly ManualMotionDispatcherScheduler scheduler;
         readonly Dictionary<Type, IUpdateRunner> runners = new();
+        FastListCore<IUpdateRunner> runnerList;
 
         public ManualMotionDispatcher()
         {
@@ -63,6 +66,7 @@ namespace LitMotion
             // MotionManager is auto-cleaned with the other static state, so the runners
             // held by the persistent singleton must be rebuilt for the new session.
             Default.runners.Clear();
+            Default.runnerList.Clear();
             Default.time = 0;
         }
 #endif
@@ -100,14 +104,23 @@ namespace LitMotion
         /// <param name="deltaTime">Delta time</param>
         public void Update(double deltaTime)
         {
-            time += deltaTime;
+            var newTime = time + deltaTime;
+            time = newTime;
 
+            var count = runnerList.Length;
+            if (count == 0) return;
+
+            UpdateRunners(runnerList.AsArray(), count, newTime);
+        }
+
+        static void UpdateRunners(IUpdateRunner[] runners, int count, double newTime)
+        {
             NativeList<int> completedIndices = default;
             try
             {
-                foreach (var kv in runners)
+                for (int i = 0; i < count; i++)
                 {
-                    kv.Value.Update(time, time, time, ref completedIndices);
+                    runners[i].Update(newTime, newTime, newTime, ref completedIndices);
                 }
             }
             finally
@@ -121,9 +134,10 @@ namespace LitMotion
         /// </summary>
         public void Reset()
         {
-            foreach (var kv in runners)
+            var span = runnerList.AsSpan();
+            for (int i = 0; i < span.Length; i++)
             {
-                kv.Value.Reset(0, 0, 0);
+                span[i].Reset(0, 0, 0);
             }
 
             time = 0;
@@ -137,14 +151,25 @@ namespace LitMotion
             var key = typeof((TValue, TOptions, TAdapter));
             if (!runners.TryGetValue(key, out var runner))
             {
-                var storage = new MotionStorage<TValue, TOptions, TAdapter>(MotionManager.MotionTypeCount);
-                MotionManager.Register(storage);
-
-                runner = new UpdateRunner<TValue, TOptions, TAdapter>(storage, 0, 0, 0);
-                runners.Add(key, runner);
+                runner = CreateRunner<TValue, TOptions, TAdapter>(key);
             }
 
             return (UpdateRunner<TValue, TOptions, TAdapter>)runner;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        IUpdateRunner CreateRunner<TValue, TOptions, TAdapter>(Type key)
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            var storage = new MotionStorage<TValue, TOptions, TAdapter>(MotionManager.MotionTypeCount);
+            MotionManager.Register(storage);
+
+            var runner = new UpdateRunner<TValue, TOptions, TAdapter>(storage, 0, 0, 0);
+            runners.Add(key, runner);
+            runnerList.Add(runner);
+            return runner;
         }
     }
 }

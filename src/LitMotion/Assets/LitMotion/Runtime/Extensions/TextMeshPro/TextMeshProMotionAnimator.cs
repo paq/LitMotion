@@ -206,21 +206,25 @@ namespace LitMotion.Extensions
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void EnsureCapacity(int length)
         {
-            var prevLength = charInfoArray.Length;
-            if (length > prevLength)
+            if (length > charInfoArray.Length)
             {
-                Array.Resize(ref charInfoArray, length);
+                GrowCapacity(length);
+            }
+        }
 
-                if (length > prevLength)
-                {
-                    for (int i = prevLength; i < length; i++)
-                    {
-                        charInfoArray[i].Color = new(target.color.r, target.color.g, target.color.b, target.color.a);
-                        charInfoArray[i].Rotation = Quaternion.identity;
-                        charInfoArray[i].Scale = Vector3.one;
-                        charInfoArray[i].Position = Vector3.zero;
-                    }
-                }
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void GrowCapacity(int length)
+        {
+            var prevLength = charInfoArray.Length;
+            Array.Resize(ref charInfoArray, length);
+
+            var c = target.color;
+            for (int i = prevLength; i < length; i++)
+            {
+                charInfoArray[i].Color = c;
+                charInfoArray[i].Rotation = Quaternion.identity;
+                charInfoArray[i].Scale = Vector3.one;
+                charInfoArray[i].Position = Vector3.zero;
             }
         }
 

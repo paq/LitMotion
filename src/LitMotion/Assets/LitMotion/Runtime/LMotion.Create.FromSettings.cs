@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using UnityEngine;
 using LitMotion.Adapters;
 
@@ -10,6 +11,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<float, NoOptions, FloatMotionAdapter> Create(MotionSettings<float, NoOptions> settings) => Create<float, NoOptions, FloatMotionAdapter>(settings);
 
         /// <summary>
@@ -17,6 +19,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<double, NoOptions, DoubleMotionAdapter> Create(MotionSettings<double, NoOptions> settings) => Create<double, NoOptions, DoubleMotionAdapter>(settings);
 
         /// <summary>
@@ -24,6 +27,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<int, IntegerOptions, IntMotionAdapter> Create(MotionSettings<int, IntegerOptions> settings) => Create<int, IntegerOptions, IntMotionAdapter>(settings);
 
         /// <summary>
@@ -31,6 +35,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<long, IntegerOptions, LongMotionAdapter> Create(MotionSettings<long, IntegerOptions> settings) => Create<long, IntegerOptions, LongMotionAdapter>(settings);
 
         /// <summary>
@@ -38,6 +43,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Vector2, NoOptions, Vector2MotionAdapter> Create(MotionSettings<Vector2, NoOptions> settings) => Create<Vector2, NoOptions, Vector2MotionAdapter>(settings);
 
         /// <summary>
@@ -45,6 +51,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Vector3, NoOptions, Vector3MotionAdapter> Create(MotionSettings<Vector3, NoOptions> settings) => Create<Vector3, NoOptions, Vector3MotionAdapter>(settings);
 
         /// <summary>
@@ -52,6 +59,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Vector4, NoOptions, Vector4MotionAdapter> Create(MotionSettings<Vector4, NoOptions> settings) => Create<Vector4, NoOptions, Vector4MotionAdapter>(settings);
 
         /// <summary>
@@ -59,6 +67,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Quaternion, NoOptions, QuaternionMotionAdapter> Create(MotionSettings<Quaternion, NoOptions> settings) => Create<Quaternion, NoOptions, QuaternionMotionAdapter>(settings);
 
         /// <summary>
@@ -66,6 +75,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Color, NoOptions, ColorMotionAdapter> Create(MotionSettings<Color, NoOptions> settings) => Create<Color, NoOptions, ColorMotionAdapter>(settings);
 
         /// <summary>
@@ -73,6 +83,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="settings">Motion settings</param>
         /// <returns>Created motion builder</returns>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionBuilder<Rect, NoOptions, RectMotionAdapter> Create(MotionSettings<Rect, NoOptions> settings) => Create<Rect, NoOptions, RectMotionAdapter>(settings);
 
         /// <summary>

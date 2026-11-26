@@ -59,117 +59,143 @@ namespace LitMotion
 
         public void Update(double time, out float progress)
         {
-            State.PrevCompletedLoops = State.CompletedLoops;
-            State.PrevStatus = State.Status;
+            ref var state = ref State;
+            ref var parameters = ref Parameters;
 
-            State.Time = time;
-            time = math.max(time, 0.0);
+            state.PrevCompletedLoops = state.CompletedLoops;
+            state.PrevStatus = state.Status;
+            state.Time = time;
 
             double t;
             bool isCompleted;
             bool isDelayed;
-            int completedLoops;
             int clampedCompletedLoops;
 
-            if (Hint.Unlikely(Parameters.Duration <= 0f))
+            var duration = parameters.Duration;
+            if (Hint.Unlikely(duration <= 0f))
             {
-                if (Parameters.DelayType == DelayType.FirstLoop || Parameters.Delay == 0f)
+                ComputeZeroDuration(time, out t, out isCompleted, out isDelayed, out clampedCompletedLoops);
+            }
+            else if (parameters.DelayType == DelayType.FirstLoop)
+            {
+                var timeSinceStart = time - parameters.Delay;
+                var loops = parameters.Loops;
+                isDelayed = timeSinceStart < 0.0;
+
+                if (isDelayed)
                 {
-                    isCompleted = Parameters.Loops >= 0 && TimeSinceStart > 0f;
-                    if (isCompleted)
-                    {
-                        t = 1f;
-                        completedLoops = Parameters.Loops;
-                    }
-                    else
-                    {
-                        t = 0f;
-                        completedLoops = TimeSinceStart < 0f ? -1 : 0;
-                    }
-                    clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
-                    isDelayed = TimeSinceStart < 0;
+                    clampedCompletedLoops = 0;
+                    isCompleted = loops == 0;
+                    t = isCompleted ? 1.0 : 0.0;
                 }
                 else
                 {
-                    completedLoops = (int)math.floor(time / Parameters.Delay);
-                    clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
-                    isCompleted = Parameters.Loops >= 0 && clampedCompletedLoops > Parameters.Loops - 1;
-                    isDelayed = !isCompleted;
-                    t = isCompleted ? 1f : 0f;
+                    var completedLoops = (int)math.floor(timeSinceStart / duration);
+                    clampedCompletedLoops = loops < 0 || completedLoops <= loops ? completedLoops : loops;
+                    isCompleted = loops >= 0 && clampedCompletedLoops >= loops;
+                    if (isCompleted)
+                    {
+                        t = 1.0;
+                    }
+                    else
+                    {
+                        var rawT = (timeSinceStart - (double)duration * clampedCompletedLoops) / duration;
+                        t = math.clamp(rawT, 0.0, 1.0);
+                    }
                 }
             }
             else
             {
-                if (Parameters.DelayType == DelayType.FirstLoop)
-                {
-                    completedLoops = (int)math.floor(TimeSinceStart / Parameters.Duration);
-                    clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
-                    isCompleted = Parameters.Loops >= 0 && clampedCompletedLoops > Parameters.Loops - 1;
-                    isDelayed = TimeSinceStart < 0f;
-
-                    if (isCompleted)
-                    {
-                        t = 1f;
-                    }
-                    else
-                    {
-                        var currentLoopTime = TimeSinceStart - Parameters.Duration * clampedCompletedLoops;
-                        t = math.clamp(currentLoopTime / Parameters.Duration, 0f, 1f);
-                    }
-                }
-                else
-                {
-                    var currentLoopTime = math.fmod(time, Parameters.Duration + Parameters.Delay) - Parameters.Delay;
-                    completedLoops = (int)math.floor(time / (Parameters.Duration + Parameters.Delay));
-                    clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
-                    isCompleted = Parameters.Loops >= 0 && clampedCompletedLoops > Parameters.Loops - 1;
-                    isDelayed = currentLoopTime < 0;
-
-                    if (isCompleted)
-                    {
-                        t = 1f;
-                    }
-                    else
-                    {
-                        t = math.clamp(currentLoopTime / Parameters.Duration, 0f, 1f);
-                    }
-                }
+                ComputeEveryLoopDelay(time, out t, out isCompleted, out isDelayed, out clampedCompletedLoops);
             }
 
-            State.CompletedLoops = (ushort)clampedCompletedLoops;
+            state.CompletedLoops = (ushort)clampedCompletedLoops;
 
-            switch (Parameters.LoopType)
-            {
-                default:
-                case LoopType.Restart:
-                    progress = GetEasedValue((float)t);
-                    break;
-                case LoopType.Flip:
-                    progress = GetEasedValue((float)t);
-                    if ((clampedCompletedLoops + (int)t) % 2 == 1) progress = 1f - progress;
-                    break;
-                case LoopType.Incremental:
-                    progress = GetEasedValue(1f) * clampedCompletedLoops + GetEasedValue((float)math.fmod(t, 1f));
-                    break;
-                case LoopType.Yoyo:
-                    progress = (clampedCompletedLoops + (int)t) % 2 == 1
-                        ? GetEasedValue((float)(1f - t))
-                        : GetEasedValue((float)t);
-                    break;
-            }
+            var loopType = parameters.LoopType;
+            progress = loopType == LoopType.Restart
+                ? GetEasedValue((float)t)
+                : EvaluateLooped(loopType, t, clampedCompletedLoops);
 
             if (isCompleted)
             {
-                State.Status = MotionStatus.Completed;
+                state.Status = MotionStatus.Completed;
             }
-            else if (isDelayed || State.Time < 0)
+            else if (isDelayed || time < 0.0)
             {
-                State.Status = MotionStatus.Delayed;
+                state.Status = MotionStatus.Delayed;
             }
             else
             {
-                State.Status = MotionStatus.Playing;
+                state.Status = MotionStatus.Playing;
             }
+        }
+
+        readonly float EvaluateLooped(LoopType loopType, double t, int clampedCompletedLoops)
+        {
+            if (Hint.Unlikely(loopType == LoopType.Incremental))
+            {
+                return EvaluateIncremental(t, clampedCompletedLoops);
+            }
+
+            bool isOddLoop = (loopType is LoopType.Flip or LoopType.Yoyo) && ((clampedCompletedLoops + (int)t) & 1) != 0;
+            float sampleT = (loopType == LoopType.Yoyo && isOddLoop) ? (float)(1.0 - t) : (float)t;
+            float eased = GetEasedValue(sampleT);
+            return (loopType == LoopType.Flip && isOddLoop) ? 1f - eased : eased;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        readonly void ComputeZeroDuration(double time, out double t, out bool isCompleted, out bool isDelayed, out int clampedCompletedLoops)
+        {
+            time = math.max(time, 0.0);
+            int completedLoops;
+            var loops = Parameters.Loops;
+            if (Parameters.DelayType == DelayType.FirstLoop || Parameters.Delay == 0f)
+            {
+                var timeSinceStart = State.Time - Parameters.Delay;
+                isCompleted = loops >= 0 && timeSinceStart > 0.0;
+                if (isCompleted)
+                {
+                    t = 1.0;
+                    completedLoops = loops;
+                }
+                else
+                {
+                    t = 0.0;
+                    completedLoops = timeSinceStart < 0.0 ? -1 : 0;
+                }
+                clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
+                isDelayed = timeSinceStart < 0.0;
+            }
+            else
+            {
+                completedLoops = (int)math.floor(time / Parameters.Delay);
+                clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
+                isCompleted = loops >= 0 && clampedCompletedLoops > loops - 1;
+                isDelayed = !isCompleted;
+                t = isCompleted ? 1.0 : 0.0;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        readonly void ComputeEveryLoopDelay(double time, out double t, out bool isCompleted, out bool isDelayed, out int clampedCompletedLoops)
+        {
+            time = math.max(time, 0.0);
+            var duration = Parameters.Duration;
+            var delay = Parameters.Delay;
+            var cycle = duration + delay;
+            var currentLoopTime = math.fmod(time, cycle) - delay;
+            var completedLoops = (int)math.floor(time / cycle);
+            clampedCompletedLoops = GetClampedCompletedLoops(completedLoops);
+            isCompleted = Parameters.Loops >= 0 && clampedCompletedLoops > Parameters.Loops - 1;
+            isDelayed = currentLoopTime < 0.0;
+
+            t = isCompleted ? 1.0 : math.clamp(currentLoopTime / duration, 0.0, 1.0);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        readonly float EvaluateIncremental(double t, int clampedCompletedLoops)
+        {
+            return GetEasedValue(1f) * clampedCompletedLoops + GetEasedValue((float)math.fmod(t, 1.0));
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -182,7 +208,7 @@ namespace LitMotion
             progress = GetEasedValue(Parameters.LoopType switch
             {
                 LoopType.Restart => 1f,
-                LoopType.Flip or LoopType.Yoyo => Parameters.Loops % 2 == 0 ? 0f : 1f,
+                LoopType.Flip or LoopType.Yoyo => (Parameters.Loops & 1) == 0 ? 0f : 1f,
                 LoopType.Incremental => Parameters.Loops,
                 _ => 1f
             });
@@ -199,11 +225,16 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         readonly float GetEasedValue(float value)
         {
-            return Parameters.Ease switch
-            {
-                Ease.CustomAnimationCurve => Parameters.AnimationCurve.Evaluate(value),
-                _ => EaseUtility.Evaluate(value, Parameters.Ease)
-            };
+            var ease = Parameters.Ease;
+            if (ease == Ease.Linear) return value;
+            if (Hint.Unlikely(ease == Ease.CustomAnimationCurve)) return EvaluateCustomCurve(value);
+            return EaseUtility.Evaluate(value, ease);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        readonly float EvaluateCustomCurve(float value)
+        {
+            return Parameters.AnimationCurve.Evaluate(value);
         }
     }
 

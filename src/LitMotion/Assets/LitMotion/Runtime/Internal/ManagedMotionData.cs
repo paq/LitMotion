@@ -41,42 +41,68 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void UpdateUnsafe<TValue>(in TValue value) where TValue : unmanaged
         {
-            switch (StateCount)
+            var action = UpdateAction;
+            if (action != null) InvokeUpdateAction(action, in value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal readonly void InvokeUpdateAction<TValue>(object action, in TValue value) where TValue : unmanaged
+        {
+            var stateCount = StateCount;
+            if (stateCount == 1)
             {
-                case 0:
-                    UnsafeUtility.As<object, Action<TValue>>(ref UpdateAction)?.Invoke(value);
-                    break;
-                case 1:
-                    UnsafeUtility.As<object, Action<TValue, object>>(ref UpdateAction)?.Invoke(value, State0);
-                    break;
-                case 2:
-                    UnsafeUtility.As<object, Action<TValue, object, object>>(ref UpdateAction)?.Invoke(value, State0, State1);
-                    break;
-                case 3:
-                    UnsafeUtility.As<object, Action<TValue, object, object, object>>(ref UpdateAction)?.Invoke(value, State0, State1, State2);
-                    break;
+                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, State0);
+            }
+            else if (stateCount == 0)
+            {
+                UnsafeUtility.As<object, Action<TValue>>(ref action)(value);
+            }
+            else if (stateCount == 2)
+            {
+                UnsafeUtility.As<object, Action<TValue, object, object>>(ref action)(value, State0, State1);
+            }
+            else
+            {
+                InvokeUpdateActionState3(action, in value);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        readonly void InvokeUpdateActionState3<TValue>(object action, in TValue value) where TValue : unmanaged
+        {
+            if (StateCount == 3)
+            {
+                UnsafeUtility.As<object, Action<TValue, object, object, object>>(ref action)(value, State0, State1, State2);
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void InvokeOnCancel()
         {
-            try
-            {
-                OnCancelAction?.Invoke();
-            }
-            catch (Exception ex)
-            {
-                MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
-            }
+            var action = OnCancelAction;
+            if (action != null) InvokeActionSafe(action);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly void InvokeOnComplete()
         {
+            var action = OnCompleteAction;
+            if (action != null) InvokeActionSafe(action);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly void InvokeOnLoopComplete(int completedLoops)
+        {
+            var action = OnLoopCompleteAction;
+            if (action != null) InvokeLoopActionSafe(action, completedLoops);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void InvokeActionSafe(Action action)
+        {
             try
             {
-                OnCompleteAction?.Invoke();
+                action.Invoke();
             }
             catch (Exception ex)
             {
@@ -84,12 +110,12 @@ namespace LitMotion
             }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly void InvokeOnLoopComplete(int completedLoops)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static void InvokeLoopActionSafe(Action<int> action, int completedLoops)
         {
             try
             {
-                OnLoopCompleteAction?.Invoke(completedLoops);
+                action.Invoke(completedLoops);
             }
             catch (Exception ex)
             {

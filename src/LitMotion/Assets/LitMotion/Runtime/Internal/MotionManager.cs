@@ -56,8 +56,9 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryComplete(MotionHandle handle, bool checkIsInSequence = true)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount) return false;
-            return list[handle.StorageId].TryComplete(handle, checkIsInSequence);
+            var storageId = handle.StorageId;
+            if ((uint)storageId >= (uint)MotionTypeCount) return false;
+            return list[storageId].TryComplete(handle, checkIsInSequence);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -70,29 +71,33 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool TryCancel(MotionHandle handle, bool checkIsInSequence = true)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount) return false;
-            return list[handle.StorageId].TryCancel(handle, checkIsInSequence);
+            var storageId = handle.StorageId;
+            if ((uint)storageId >= (uint)MotionTypeCount) return false;
+            return list[storageId].TryCancel(handle, checkIsInSequence);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool IsValid(MotionHandle handle)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount) return false;
-            return list[handle.StorageId].IsValid(handle);
+            var storageId = handle.StorageId;
+            if ((uint)storageId >= (uint)MotionTypeCount) return false;
+            return list[storageId].IsValid(handle);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool IsActive(MotionHandle handle)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount) return false;
-            return list[handle.StorageId].IsActive(handle);
+            var storageId = handle.StorageId;
+            if ((uint)storageId >= (uint)MotionTypeCount) return false;
+            return list[storageId].IsActive(handle);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static bool IsPlaying(MotionHandle handle)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount) return false;
-            return list[handle.StorageId].IsPlaying(handle);
+            var storageId = handle.StorageId;
+            if ((uint)storageId >= (uint)MotionTypeCount) return false;
+            return list[storageId].IsPlaying(handle);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -123,9 +128,9 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void CheckTypeId(in MotionHandle handle)
         {
-            if (handle.StorageId < 0 || handle.StorageId >= MotionTypeCount)
+            if ((uint)handle.StorageId >= (uint)MotionTypeCount)
             {
-                throw new ArgumentException("Invalid type id.");
+                Error.InvalidMotionTypeId();
             }
         }
     }

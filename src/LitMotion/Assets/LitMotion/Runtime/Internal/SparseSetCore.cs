@@ -76,12 +76,18 @@ namespace LitMotion
             freeSlot = prevLength;
         }
 
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void Grow()
+        {
+            EnsureCapacity(slots.Length * 2);
+        }
+
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public SparseIndex Alloc(int denseIndex)
         {
             if (freeSlot == -1)
             {
-                EnsureCapacity(slots.Length * 2);
+                Grow();
             }
 
             var slotIndex = freeSlot;
@@ -90,12 +96,13 @@ namespace LitMotion
             freeSlot = slot.Next;
             slot.Next = -1;
             slot.DenseIndex = denseIndex;
-            if (slot.Version == 0)
+            var version = slot.Version;
+            if (version == 0)
             {
-                slot.Version = 1;
+                slot.Version = version = 1;
             }
 
-            return new SparseIndex(slotIndex, slot.Version);
+            return new SparseIndex(slotIndex, version);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -28,6 +28,7 @@ namespace LitMotion.Adapters
     {
         public float Evaluate(ref float startValue, ref float endValue, ref ShakeOptions options, in MotionEvaluationContext context)
         {
+            if (context.Progress is 0f or 1f) return startValue;
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var s);
             var multipliar = options.ShakeMode == ShakeMode.Random
                 ? RandomHelper.NextFloat(options.RandomSeed, context.Time, -1f, 1f)
@@ -40,6 +41,7 @@ namespace LitMotion.Adapters
     {
         public Vector2 Evaluate(ref Vector2 startValue, ref Vector2 endValue, ref ShakeOptions options, in MotionEvaluationContext context)
         {
+            if (context.Progress is 0f or 1f) return startValue;
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var s);
             var multipliar = options.ShakeMode == ShakeMode.Random
                 ? RandomHelper.NextFloat2(options.RandomSeed, context.Time, new float2(-1f), new float2(1f))
@@ -54,6 +56,7 @@ namespace LitMotion.Adapters
     {
         public Vector3 Evaluate(ref Vector3 startValue, ref Vector3 endValue, ref ShakeOptions options, in MotionEvaluationContext context)
         {
+            if (context.Progress is 0f or 1f) return startValue;
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var s);
             var multipliar = options.ShakeMode == ShakeMode.Random
                 ? RandomHelper.NextFloat3(options.RandomSeed, context.Time, new float3(-1f), new float3(1f))

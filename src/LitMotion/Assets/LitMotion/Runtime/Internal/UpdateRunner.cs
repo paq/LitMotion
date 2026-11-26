@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
@@ -10,6 +11,35 @@ namespace LitMotion
         IMotionStorage Storage { get; }
         public void Update(double time, double unscaledTime, double realtime, ref NativeList<int> completedIndexList);
         public void Reset(double time, double unscaledTime, double realtime);
+    }
+
+    internal static class UpdateRunnerHelper
+    {
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void PrepareCompletedIndexList(ref NativeList<int> completedIndexList, int count)
+        {
+            if (completedIndexList.IsCreated && completedIndexList.Capacity >= count)
+            {
+                completedIndexList.Clear();
+                return;
+            }
+
+            PrepareCompletedIndexListSlow(ref completedIndexList, count);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void PrepareCompletedIndexListSlow(ref NativeList<int> completedIndexList, int count)
+        {
+            if (!completedIndexList.IsCreated)
+            {
+                completedIndexList = new NativeList<int>(count, Allocator.TempJob);
+            }
+            else
+            {
+                completedIndexList.Clear();
+                if (completedIndexList.Capacity < count) completedIndexList.Capacity = count;
+            }
+        }
     }
 
     internal sealed class UpdateRunner<TValue, TOptions, TAdapter> : IUpdateRunner
@@ -38,6 +68,15 @@ namespace LitMotion
 
         public unsafe void Update(double time, double unscaledTime, double realtime, ref NativeList<int> completedIndexList)
         {
+            var count = storage.Count;
+            if (count == 0)
+            {
+                prevTime = time;
+                prevUnscaledTime = unscaledTime;
+                prevRealtime = realtime;
+                return;
+            }
+
             var deltaTime = time - prevTime;
             var unscaledDeltaTime = unscaledTime - prevUnscaledTime;
             var realDeltaTime = realtime - prevRealtime;
@@ -45,82 +84,161 @@ namespace LitMotion
             prevUnscaledTime = unscaledTime;
             prevRealtime = realtime;
 
-            var count = storage.Count;
-            if (count == 0) return;
+            UpdateRunnerHelper.PrepareCompletedIndexList(ref completedIndexList, count);
 
-            if (!completedIndexList.IsCreated)
+            var output = new NativeArray<TValue>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
+            try
             {
-                completedIndexList = new NativeList<int>(count, Allocator.TempJob);
+                fixed (MotionData<TValue, TOptions>* dataPtr = storage.GetDataSpan())
+                {
+                    var job = new MotionUpdateJob<TValue, TOptions, TAdapter>()
+                    {
+                        DataPtr = dataPtr,
+                        DeltaTime = deltaTime,
+                        UnscaledDeltaTime = unscaledDeltaTime,
+                        RealDeltaTime = realDeltaTime,
+                        Output = output,
+                        CompletedIndexList = completedIndexList.AsParallelWriter()
+                    };
+                    if (count <= JobBatchSize)
+                    {
+                        job.Run(count);
+                    }
+                    else
+                    {
+                        job.Schedule(count, JobBatchSize).Complete();
+                    }
+
+                    InvokeCallbacks(dataPtr, storage.GetManagedDataArray(), (TValue*)output.GetUnsafePtr(), count);
+                }
+
+                if (completedIndexList.Length > 0) storage.RemoveAll(completedIndexList);
+            }
+            finally
+            {
+                output.Dispose();
+            }
+        }
+
+        static unsafe void InvokeCallbacks(MotionData<TValue, TOptions>* dataPtr, ManagedMotionData[] managedDataArray, TValue* outputPtr, int count)
+        {
+            int lastIndex = 0;
+            while (lastIndex < count)
+            {
+                try
+                {
+                    InvokeCallbacksLoop(dataPtr, managedDataArray, outputPtr, lastIndex, ref lastIndex, count);
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    HandleUpdateException(ex, dataPtr, managedDataArray, ref lastIndex);
+                }
+            }
+        }
+
+        static unsafe void InvokeCallbacksLoop(
+            MotionData<TValue, TOptions>* dataPtr,
+            ManagedMotionData[] managedDataArray,
+            TValue* outputPtr,
+            int startIndex,
+            ref int lastIndex,
+            int count)
+        {
+            for (int i = startIndex; i < count; i++)
+            {
+                ref var state = ref (dataPtr + i)->Core.State;
+                if (state.IsInSequence) continue;
+
+                var status = state.Status;
+                if (status == MotionStatus.Playing)
+                {
+                    ref var managedData = ref managedDataArray[i];
+                    var action = managedData.UpdateAction;
+                    if (action != null)
+                    {
+                        lastIndex = i;
+                        managedData.InvokeUpdateAction(action, in outputPtr[i]);
+                    }
+
+                    if (state.CompletedLoops > state.PrevCompletedLoops)
+                    {
+                        var loopAction = managedData.OnLoopCompleteAction;
+                        if (loopAction != null)
+                        {
+                            ManagedMotionData.InvokeLoopActionSafe(loopAction, state.CompletedLoops);
+                        }
+                    }
+                }
+                else if (status == MotionStatus.Completed || status == MotionStatus.Delayed)
+                {
+                    InvokeDelayedOrCompleted(ref state, ref managedDataArray[i], in outputPtr[i], status, ref lastIndex, i);
+                }
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void InvokeDelayedOrCompleted(
+            ref MotionData.MotionState state,
+            ref ManagedMotionData managedData,
+            in TValue value,
+            MotionStatus status,
+            ref int lastIndex,
+            int index)
+        {
+            if (status == MotionStatus.Completed || !managedData.SkipValuesDuringDelay)
+            {
+                var action = managedData.UpdateAction;
+                if (action != null)
+                {
+                    lastIndex = index;
+                    managedData.InvokeUpdateAction(action, in value);
+                }
+            }
+
+            if (state.CompletedLoops > state.PrevCompletedLoops)
+            {
+                managedData.InvokeOnLoopComplete(state.CompletedLoops);
+            }
+
+            if (status == MotionStatus.Completed && state.Status != state.PrevStatus)
+            {
+                managedData.InvokeOnComplete();
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static unsafe void HandleUpdateException(
+            Exception ex,
+            MotionData<TValue, TOptions>* dataPtr,
+            ManagedMotionData[] managedDataArray,
+            ref int lastIndex)
+        {
+            int i = lastIndex;
+            ref var state = ref (dataPtr + i)->Core.State;
+            ref var managedData = ref managedDataArray[i];
+            var status = state.Status;
+
+            MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
+            if (managedData.CancelOnError)
+            {
+                state.Status = MotionStatus.Canceled;
+                managedData.OnCancelAction?.Invoke();
             }
             else
             {
-                completedIndexList.Clear();
-                if (completedIndexList.Capacity < count) completedIndexList.Capacity = count;
-            }
-
-            using var output = new NativeArray<TValue>(count, Allocator.TempJob, NativeArrayOptions.UninitializedMemory);
-
-            fixed (MotionData<TValue, TOptions>* dataPtr = storage.GetDataSpan())
-            {
-                // update data
-                var job = new MotionUpdateJob<TValue, TOptions, TAdapter>()
+                if (state.CompletedLoops > state.PrevCompletedLoops)
                 {
-                    DataPtr = dataPtr,
-                    DeltaTime = deltaTime,
-                    UnscaledDeltaTime = unscaledDeltaTime,
-                    RealDeltaTime = realDeltaTime,
-                    Output = output,
-                    CompletedIndexList = completedIndexList.AsParallelWriter()
-                };
-                if (count <= JobBatchSize)
-                {
-                    job.Run(count);
-                }
-                else
-                {
-                    job.Schedule(count, JobBatchSize).Complete();
+                    managedData.InvokeOnLoopComplete(state.CompletedLoops);
                 }
 
-                // invoke delegates
-                var managedDataSpan = storage.GetManagedDataSpan();
-                var outputPtr = (TValue*)output.GetUnsafePtr();
-                for (int i = 0; i < count; i++)
+                if (status == MotionStatus.Completed && state.Status != state.PrevStatus)
                 {
-                    var currentDataPtr = dataPtr + i;
-                    ref var state = ref currentDataPtr->Core.State;
-
-                    if (state.IsInSequence) continue;
-
-                    var status = state.Status;
-                    ref var managedData = ref managedDataSpan[i];
-                    
-                    bool isPlaying   = status == MotionStatus.Playing;
-                    bool isCompleted = status == MotionStatus.Completed;
-                    bool isDelayed   = status == MotionStatus.Delayed;
-                    bool canUpdate = isPlaying || isCompleted || (isDelayed && !managedData.SkipValuesDuringDelay);
-                    bool loopComplete = (isPlaying || isCompleted || isDelayed) && state.WasLoopCompleted;
-                    if (canUpdate)
-                    {
-                        try
-                        {
-                            managedData.UpdateUnsafe(outputPtr[i]);
-                        }
-                        catch (Exception ex)
-                        {
-                            MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
-                            if (managedData.CancelOnError)
-                            {
-                                state.Status = MotionStatus.Canceled;
-                                managedData.OnCancelAction?.Invoke();
-                            }
-                        }
-                    }
-                    if (loopComplete) managedData.InvokeOnLoopComplete(state.CompletedLoops);
-                    if (isCompleted && state.WasStatusChanged) managedData.InvokeOnComplete();
+                    managedData.InvokeOnComplete();
                 }
             }
 
-            if (completedIndexList.Length > 0) storage.RemoveAll(completedIndexList);
+            lastIndex = i + 1;
         }
 
         public void Reset(double time, double unscaledTime, double realtime)

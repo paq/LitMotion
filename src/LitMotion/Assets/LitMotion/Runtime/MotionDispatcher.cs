@@ -42,27 +42,25 @@ namespace LitMotion
             {
                 return playerLoopTiming switch
                 {
-                    PlayerLoopTiming.Initialization => CreateIfNull(ref initialization),
-                    PlayerLoopTiming.EarlyUpdate => CreateIfNull(ref earlyUpdate),
-                    PlayerLoopTiming.FixedUpdate => CreateIfNull(ref fixedUpdate),
-                    PlayerLoopTiming.PreUpdate => CreateIfNull(ref preUpdate),
-                    PlayerLoopTiming.Update => CreateIfNull(ref update),
-                    PlayerLoopTiming.PreLateUpdate => CreateIfNull(ref preLateUpdate),
-                    PlayerLoopTiming.PostLateUpdate => CreateIfNull(ref postLateUpdate),
-                    PlayerLoopTiming.TimeUpdate => CreateIfNull(ref timeUpdate),
+                    PlayerLoopTiming.Initialization => initialization ?? CreateStorage(ref initialization),
+                    PlayerLoopTiming.EarlyUpdate => earlyUpdate ?? CreateStorage(ref earlyUpdate),
+                    PlayerLoopTiming.FixedUpdate => fixedUpdate ?? CreateStorage(ref fixedUpdate),
+                    PlayerLoopTiming.PreUpdate => preUpdate ?? CreateStorage(ref preUpdate),
+                    PlayerLoopTiming.Update => update ?? CreateStorage(ref update),
+                    PlayerLoopTiming.PreLateUpdate => preLateUpdate ?? CreateStorage(ref preLateUpdate),
+                    PlayerLoopTiming.PostLateUpdate => postLateUpdate ?? CreateStorage(ref postLateUpdate),
+                    PlayerLoopTiming.TimeUpdate => timeUpdate ?? CreateStorage(ref timeUpdate),
                     _ => null,
                 };
             }
 
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            static MotionStorage<TValue, TOptions, TAdapter> CreateIfNull(ref MotionStorage<TValue, TOptions, TAdapter> storage)
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static MotionStorage<TValue, TOptions, TAdapter> CreateStorage(ref MotionStorage<TValue, TOptions, TAdapter> storage)
             {
-                if (storage == null)
-                {
-                    storage = new MotionStorage<TValue, TOptions, TAdapter>(MotionManager.MotionTypeCount);
-                    MotionManager.Register(storage);
-                }
-                return storage;
+                var created = new MotionStorage<TValue, TOptions, TAdapter>(MotionManager.MotionTypeCount);
+                MotionManager.Register(created);
+                storage = created;
+                return created;
             }
         }
 
@@ -83,39 +81,51 @@ namespace LitMotion
             public static UpdateRunner<TValue, TOptions, TAdapter> postLateUpdate;
             public static UpdateRunner<TValue, TOptions, TAdapter> timeUpdate;
 
-            public static (UpdateRunner<TValue, TOptions, TAdapter> runner, bool isCreated) GetOrCreate(PlayerLoopTiming playerLoopTiming, MotionStorage<TValue, TOptions, TAdapter> storage)
+            public static void Ensure(PlayerLoopTiming playerLoopTiming, MotionStorage<TValue, TOptions, TAdapter> storage)
             {
-                return playerLoopTiming switch
+                switch (playerLoopTiming)
                 {
-                    PlayerLoopTiming.Initialization => CreateIfNull(playerLoopTiming, ref initialization, storage),
-                    PlayerLoopTiming.EarlyUpdate => CreateIfNull(playerLoopTiming, ref earlyUpdate, storage),
-                    PlayerLoopTiming.FixedUpdate => CreateIfNull(playerLoopTiming, ref fixedUpdate, storage),
-                    PlayerLoopTiming.PreUpdate => CreateIfNull(playerLoopTiming, ref preUpdate, storage),
-                    PlayerLoopTiming.Update => CreateIfNull(playerLoopTiming, ref update, storage),
-                    PlayerLoopTiming.PreLateUpdate => CreateIfNull(playerLoopTiming, ref preLateUpdate, storage),
-                    PlayerLoopTiming.PostLateUpdate => CreateIfNull(playerLoopTiming, ref postLateUpdate, storage),
-                    PlayerLoopTiming.TimeUpdate => CreateIfNull(playerLoopTiming, ref timeUpdate, storage),
-                    _ => default,
-                };
+                    case PlayerLoopTiming.Initialization:
+                        if (initialization == null) CreateRunner(playerLoopTiming, ref initialization, storage);
+                        break;
+                    case PlayerLoopTiming.EarlyUpdate:
+                        if (earlyUpdate == null) CreateRunner(playerLoopTiming, ref earlyUpdate, storage);
+                        break;
+                    case PlayerLoopTiming.FixedUpdate:
+                        if (fixedUpdate == null) CreateRunner(playerLoopTiming, ref fixedUpdate, storage);
+                        break;
+                    case PlayerLoopTiming.PreUpdate:
+                        if (preUpdate == null) CreateRunner(playerLoopTiming, ref preUpdate, storage);
+                        break;
+                    case PlayerLoopTiming.Update:
+                        if (update == null) CreateRunner(playerLoopTiming, ref update, storage);
+                        break;
+                    case PlayerLoopTiming.PreLateUpdate:
+                        if (preLateUpdate == null) CreateRunner(playerLoopTiming, ref preLateUpdate, storage);
+                        break;
+                    case PlayerLoopTiming.PostLateUpdate:
+                        if (postLateUpdate == null) CreateRunner(playerLoopTiming, ref postLateUpdate, storage);
+                        break;
+                    case PlayerLoopTiming.TimeUpdate:
+                        if (timeUpdate == null) CreateRunner(playerLoopTiming, ref timeUpdate, storage);
+                        break;
+                }
             }
 
-            [MethodImpl(MethodImplOptions.AggressiveInlining)]
-            static (UpdateRunner<TValue, TOptions, TAdapter>, bool) CreateIfNull(PlayerLoopTiming playerLoopTiming, ref UpdateRunner<TValue, TOptions, TAdapter> runner, MotionStorage<TValue, TOptions, TAdapter> storage)
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            internal static void CreateRunner(PlayerLoopTiming playerLoopTiming, ref UpdateRunner<TValue, TOptions, TAdapter> runner, MotionStorage<TValue, TOptions, TAdapter> storage)
             {
-                if (runner == null)
+                UpdateRunner<TValue, TOptions, TAdapter> created;
+                if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
                 {
-                    if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
-                    {
-                        runner = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.fixedTimeAsDouble, Time.fixedUnscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
-                    }
-                    else
-                    {
-                        runner = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.timeAsDouble, Time.unscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
-                    }
-                    GetRunnerList(playerLoopTiming).Add(runner);
-                    return (runner, true);
+                    created = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.fixedTimeAsDouble, Time.fixedUnscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
                 }
-                return (runner, false);
+                else
+                {
+                    created = new UpdateRunner<TValue, TOptions, TAdapter>(storage, Time.timeAsDouble, Time.unscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble);
+                }
+                runner = created;
+                GetRunnerList(playerLoopTiming).Add(created);
             }
         }
 
@@ -230,13 +240,46 @@ namespace LitMotion
 #endif
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static MotionHandle ScheduleUpdate<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            var storage = StorageCache<TValue, TOptions, TAdapter>.update;
+            if (storage == null || RunnerCache<TValue, TOptions, TAdapter>.update == null)
+            {
+                storage = EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            }
+            return storage.Create(ref builder);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static MotionStorage<TValue, TOptions, TAdapter> EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>()
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            var storage = StorageCache<TValue, TOptions, TAdapter>.update ?? StorageCache<TValue, TOptions, TAdapter>.CreateStorage(ref StorageCache<TValue, TOptions, TAdapter>.update);
+            if (RunnerCache<TValue, TOptions, TAdapter>.update == null)
+            {
+                RunnerCache<TValue, TOptions, TAdapter>.CreateRunner(PlayerLoopTiming.Update, ref RunnerCache<TValue, TOptions, TAdapter>.update, storage);
+            }
+            return storage;
+        }
+
         internal static MotionHandle Schedule<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder, PlayerLoopTiming playerLoopTiming)
             where TValue : unmanaged
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
+            if (playerLoopTiming == PlayerLoopTiming.Update)
+            {
+                return ScheduleUpdate(ref builder);
+            }
+
             var storage = StorageCache<TValue, TOptions, TAdapter>.GetOrCreate(playerLoopTiming);
-            RunnerCache<TValue, TOptions, TAdapter>.GetOrCreate(playerLoopTiming, storage);
+            RunnerCache<TValue, TOptions, TAdapter>.Ensure(playerLoopTiming, storage);
             return storage.Create(ref builder);
         }
 
@@ -246,16 +289,28 @@ namespace LitMotion
             if (!EditorApplication.isPlaying) return;
 #endif
             var span = GetRunnerList(playerLoopTiming).AsSpan();
+            if (span.Length == 0) return;
+
+            UpdateRunners(playerLoopTiming, span);
+        }
+
+        static void UpdateRunners(PlayerLoopTiming playerLoopTiming, Span<IUpdateRunner> span)
+        {
             NativeList<int> completedIndices = default;
             try
             {
+                var realtime = Time.realtimeSinceStartupAsDouble;
                 if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
                 {
-                    for (int i = 0; i < span.Length; i++) span[i].Update(Time.fixedTimeAsDouble, Time.fixedUnscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble, ref completedIndices);
+                    var time = Time.fixedTimeAsDouble;
+                    var unscaledTime = Time.fixedUnscaledTimeAsDouble;
+                    for (int i = 0; i < span.Length; i++) span[i].Update(time, unscaledTime, realtime, ref completedIndices);
                 }
                 else
                 {
-                    for (int i = 0; i < span.Length; i++) span[i].Update(Time.timeAsDouble, Time.unscaledTimeAsDouble, Time.realtimeSinceStartupAsDouble, ref completedIndices);
+                    var time = Time.timeAsDouble;
+                    var unscaledTime = Time.unscaledTimeAsDouble;
+                    for (int i = 0; i < span.Length; i++) span[i].Update(time, unscaledTime, realtime, ref completedIndices);
                 }
             }
             finally
@@ -332,12 +387,21 @@ namespace LitMotion
         static void Update()
         {
             var span = updateRunners.AsSpan();
+            if (span.Length == 0) return;
+
+            UpdateRunners(span);
+        }
+
+        static void UpdateRunners(Span<IUpdateRunner> span)
+        {
             NativeList<int> completedIndices = default;
             try
             {
+                var editorTime = EditorApplication.timeSinceStartup;
+                var realtime = Time.realtimeSinceStartupAsDouble;
                 for (int i = 0; i < span.Length; i++)
                 {
-                    span[i].Update(EditorApplication.timeSinceStartup, EditorApplication.timeSinceStartup, Time.realtimeSinceStartupAsDouble, ref completedIndices);
+                    span[i].Update(editorTime, editorTime, realtime, ref completedIndices);
                 }
             }
             finally

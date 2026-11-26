@@ -42,6 +42,81 @@ namespace LitMotion
         void Reset();
     }
 
+    internal static unsafe class MotionStorageHelper
+    {
+        public static object InitializeData(
+            MotionBuilderBufferBase buffer,
+            ref MotionData core,
+            ref ManagedMotionData managedDataRef,
+            ref AllocatorHelper<RewindableAllocator> allocator)
+        {
+            ref var state = ref core.State;
+            ref var parameters = ref core.Parameters;
+
+            state.Status = MotionStatus.Scheduled;
+            state.Time = 0;
+            state.PlaybackSpeed = 1f;
+            state.IsPreserved = false;
+
+            parameters.TimeKind = buffer.TimeKind;
+            parameters.Duration = buffer.Duration;
+            parameters.Delay = buffer.Delay;
+            parameters.DelayType = buffer.DelayType;
+            var ease = buffer.Ease;
+            parameters.Ease = ease;
+            parameters.Loops = buffer.Loops;
+            parameters.LoopType = buffer.LoopType;
+
+            if (ease == Ease.CustomAnimationCurve)
+            {
+                SetCustomAnimationCurve(ref parameters, buffer.AnimationCurve, ref allocator);
+            }
+
+            managedDataRef.CancelOnError = buffer.CancelOnError;
+            managedDataRef.SkipValuesDuringDelay = buffer.SkipValuesDuringDelay;
+            var updateAction = buffer.UpdateAction;
+            managedDataRef.UpdateAction = updateAction;
+            managedDataRef.OnLoopCompleteAction = buffer.OnLoopCompleteAction;
+            managedDataRef.OnCancelAction = buffer.OnCancelAction;
+            managedDataRef.OnCompleteAction = buffer.OnCompleteAction;
+            managedDataRef.StateCount = buffer.StateCount;
+            managedDataRef.State0 = buffer.State0;
+            managedDataRef.State1 = buffer.State1;
+            managedDataRef.State2 = buffer.State2;
+
+#if LITMOTION_DEBUG
+            managedDataRef.DebugName = buffer.DebugName;
+#endif
+            return updateAction;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void SetCustomAnimationCurve(
+            ref MotionData.MotionParameters parameters,
+            UnityEngine.AnimationCurve animationCurve,
+            ref AllocatorHelper<RewindableAllocator> allocator)
+        {
+            if (parameters.AnimationCurve.IsCreated)
+            {
+                parameters.AnimationCurve.CopyFrom(animationCurve);
+            }
+            else
+            {
+#if LITMOTION_COLLECTIONS_2_0_OR_NEWER
+                parameters.AnimationCurve = new NativeAnimationCurve(animationCurve, allocator.Allocator.Handle);
+#else
+                parameters.AnimationCurve = new UnsafeAnimationCurve(animationCurve, allocator.Allocator.Handle);
+#endif
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public static float EvaluateCustomCurveZero(UnityEngine.AnimationCurve animationCurve)
+        {
+            return animationCurve.Evaluate(0f);
+        }
+    }
+
     internal sealed class MotionStorage<TValue, TOptions, TAdapter> : IMotionStorage
         where TValue : unmanaged
         where TOptions : unmanaged, IMotionOptions
@@ -78,6 +153,12 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal ManagedMotionData[] GetManagedDataArray()
+        {
+            return managedDataArray;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void EnsureCapacity(int minimumCapacity)
         {
             sparseSetCore.EnsureCapacity(minimumCapacity);
@@ -86,87 +167,54 @@ namespace LitMotion
             ArrayHelper.EnsureCapacity(ref managedDataArray, minimumCapacity);
         }
 
-        public unsafe MotionHandle Create(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void Grow()
         {
             EnsureCapacity(tail + 1);
+        }
+
+        public MotionHandle Create(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
+        {
+            var currentTail = tail;
+            var dataArray = unmanagedDataArray;
+            if (currentTail == dataArray.Length)
+            {
+                Grow();
+                dataArray = unmanagedDataArray;
+            }
+
             var buffer = builder.buffer;
 
-            ref var dataRef = ref unmanagedDataArray[tail];
-            ref var managedDataRef = ref managedDataArray[tail];
+            ref var dataRef = ref dataArray[currentTail];
+            ref var managedDataRef = ref managedDataArray[currentTail];
 
-            ref var state = ref dataRef.Core.State;
-            ref var parameters = ref dataRef.Core.Parameters;
-
-            state.Status = MotionStatus.Scheduled;
-            state.Time = 0;
-            state.PlaybackSpeed = 1f;
-            state.IsPreserved = false;
-
-            parameters.TimeKind = buffer.TimeKind;
-            parameters.Duration = buffer.Duration;
-            parameters.Delay = buffer.Delay;
-            parameters.DelayType = buffer.DelayType;
-            parameters.Ease = buffer.Ease;
-            parameters.Loops = buffer.Loops;
-            parameters.LoopType = buffer.LoopType;
             dataRef.StartValue = buffer.StartValue;
             dataRef.EndValue = buffer.EndValue;
             dataRef.Options = buffer.Options;
 
-            if (buffer.Ease == Ease.CustomAnimationCurve)
+            var updateAction = MotionStorageHelper.InitializeData(buffer, ref dataRef.Core, ref managedDataRef, ref allocator);
+
+            if (buffer.ImmediateBind && updateAction != null)
             {
-                if (parameters.AnimationCurve.IsCreated)
-                {
-                    parameters.AnimationCurve.CopyFrom(buffer.AnimationCurve);
-                }
-                else
-                {
-#if LITMOTION_COLLECTIONS_2_0_OR_NEWER
-                    parameters.AnimationCurve = new NativeAnimationCurve(buffer.AnimationCurve, allocator.Allocator.Handle);
-#else
-                    parameters.AnimationCurve = new UnsafeAnimationCurve(buffer.AnimationCurve, allocator.Allocator.Handle);
-#endif
-                }
+                var progress = buffer.Ease == Ease.CustomAnimationCurve
+                    ? MotionStorageHelper.EvaluateCustomCurveZero(buffer.AnimationCurve)
+                    : 0f;
+                var evalResult = default(TAdapter).Evaluate(
+                    ref dataRef.StartValue,
+                    ref dataRef.EndValue,
+                    ref dataRef.Options,
+                    new MotionEvaluationContext
+                    {
+                        Progress = progress,
+                        Time = 0.0,
+                    });
+                managedDataRef.InvokeUpdateAction(updateAction, in evalResult);
             }
 
-            managedDataRef.CancelOnError = buffer.CancelOnError;
-            managedDataRef.SkipValuesDuringDelay = buffer.SkipValuesDuringDelay;
-            managedDataRef.UpdateAction = buffer.UpdateAction;
-            managedDataRef.OnLoopCompleteAction = buffer.OnLoopCompleteAction;
-            managedDataRef.OnCancelAction = buffer.OnCancelAction;
-            managedDataRef.OnCompleteAction = buffer.OnCompleteAction;
-            managedDataRef.StateCount = buffer.StateCount;
-            managedDataRef.State0 = buffer.State0;
-            managedDataRef.State1 = buffer.State1;
-            managedDataRef.State2 = buffer.State2;
-
-#if LITMOTION_DEBUG
-            managedDataRef.DebugName = buffer.DebugName;
-#endif
-
-            if (buffer.ImmediateBind && buffer.UpdateAction != null)
-            {
-                managedDataRef.UpdateUnsafe(
-                    default(TAdapter).Evaluate(
-                        ref dataRef.StartValue,
-                        ref dataRef.EndValue,
-                        ref dataRef.Options,
-                        new()
-                        {
-                            Progress = parameters.Ease switch
-                            {
-                                Ease.CustomAnimationCurve => buffer.AnimationCurve.Evaluate(0f),
-                                _ => EaseUtility.Evaluate(0f, parameters.Ease)
-                            },
-                            Time = state.Time,
-                        }
-                ));
-            }
-
-            var sparseIndex = sparseSetCore.Alloc(tail);
-            sparseIndexLookup[tail] = sparseIndex;
-
-            tail++;
+            var allocTail = tail;
+            var sparseIndex = sparseSetCore.Alloc(allocTail);
+            sparseIndexLookup[allocTail] = sparseIndex;
+            tail = allocTail + 1;
 
             return new MotionHandle()
             {
@@ -176,56 +224,94 @@ namespace LitMotion
             };
         }
 
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         void RemoveAt(int denseIndex)
         {
-            tail--;
+            var newTail = tail - 1;
+            tail = newTail;
 
-            // swap elements
-            unmanagedDataArray[denseIndex] = unmanagedDataArray[tail];
-            unmanagedDataArray[tail] = default;
-            managedDataArray[denseIndex] = managedDataArray[tail];
-            managedDataArray[tail] = default;
-
-            // swap sparse index
             var prevSparseIndex = sparseIndexLookup[denseIndex];
-            var currentSparseIndex = sparseIndexLookup[denseIndex] = sparseIndexLookup[tail];
-            sparseIndexLookup[tail] = default;
 
-            // update slot
-            if (currentSparseIndex.Version != 0)
+            if (denseIndex != newTail)
             {
-                ref var slot = ref sparseSetCore.GetSlotRefUnchecked(currentSparseIndex.Index);
-                slot.DenseIndex = denseIndex;
+                unmanagedDataArray[denseIndex] = unmanagedDataArray[newTail];
+                managedDataArray[denseIndex] = managedDataArray[newTail];
+
+                var currentSparseIndex = sparseIndexLookup[newTail];
+                sparseIndexLookup[denseIndex] = currentSparseIndex;
+
+                if (currentSparseIndex.Version != 0)
+                {
+                    ref var slot = ref sparseSetCore.GetSlotRefUnchecked(currentSparseIndex.Index);
+                    slot.DenseIndex = denseIndex;
+                }
             }
 
-            // free slot
+            unmanagedDataArray[newTail] = default;
+            managedDataArray[newTail] = default;
+            sparseIndexLookup[newTail] = default;
+
             if (prevSparseIndex.Version != 0)
             {
                 sparseSetCore.Free(prevSparseIndex);
             }
         }
 
-        public void RemoveAll(NativeList<int> denseIndexList)
+        public unsafe void RemoveAll(NativeList<int> denseIndexList)
         {
-            var list = new NativeArray<SparseIndex>(denseIndexList.Length, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
-            for (int i = 0; i < list.Length; i++)
+            var currentTail = tail;
+            if (currentTail == 0) return;
+
+            var length = denseIndexList.Length;
+            var ptr = denseIndexList.GetUnsafePtr();
+            if (length == 1)
             {
-                list[i] = sparseIndexLookup[denseIndexList[i]];
+                RemoveAt(*ptr);
+                return;
             }
 
-            for (int i = 0; i < list.Length; i++)
+            if (length == currentTail)
             {
-                RemoveAt(sparseSetCore.GetSlotRefUnchecked(list[i].Index).DenseIndex);
+                RemoveAllFull(currentTail);
+                return;
             }
+
+            for (int i = 0; i < length; i++)
+            {
+                ptr[i] = sparseIndexLookup[ptr[i]].Index;
+            }
+
+            for (int i = length - 1; i >= 0; i--)
+            {
+                RemoveAt(sparseSetCore.GetSlotRefUnchecked(ptr[i]).DenseIndex);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void RemoveAllFull(int count)
+        {
+            var lookup = sparseIndexLookup;
+            var core = sparseSetCore;
+            for (int i = 0; i < count; i++)
+            {
+                var sparseIndex = lookup[i];
+                if (sparseIndex.Version != 0)
+                {
+                    core.Free(sparseIndex);
+                }
+            }
+
+            unmanagedDataArray.AsSpan(0, count).Clear();
+            managedDataArray.AsSpan(0, count).Clear();
+            lookup.AsSpan(0, count).Clear();
+            tail = 0;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsValid(MotionHandle handle)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
-            if (IsDenseIndexOutOfRange(slot.DenseIndex)) return false;
+            var denseIndex = slot.DenseIndex;
+            if (IsDenseIndexOutOfRange(denseIndex)) return false;
             if (IsInvalidVersion(slot.Version, handle)) return false;
             return true;
         }
@@ -234,23 +320,24 @@ namespace LitMotion
         public bool IsActive(MotionHandle handle)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
-            if (IsDenseIndexOutOfRange(slot.DenseIndex)) return false;
-            if (IsInvalidVersion(slot.Version, handle)) return false;
+            var denseIndex = slot.DenseIndex;
+            if (IsDenseIndexOutOfRange(denseIndex) || IsInvalidVersion(slot.Version, handle)) return false;
 
-            ref var state = ref unmanagedDataArray[slot.DenseIndex].Core.State;
-            return state.Status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing ||
-                (state.Status is MotionStatus.Completed && state.IsPreserved);
+            ref var state = ref unmanagedDataArray[denseIndex].Core.State;
+            var status = state.Status;
+            return status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing ||
+                (status is MotionStatus.Completed && state.IsPreserved);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool IsPlaying(MotionHandle handle)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
-            if (IsDenseIndexOutOfRange(slot.DenseIndex)) return false;
-            if (IsInvalidVersion(slot.Version, handle)) return false;
+            var denseIndex = slot.DenseIndex;
+            if (IsDenseIndexOutOfRange(denseIndex) || IsInvalidVersion(slot.Version, handle)) return false;
 
-            ref var state = ref unmanagedDataArray[slot.DenseIndex].Core.State;
-            return state.Status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing;
+            var status = unmanagedDataArray[denseIndex].Core.State.Status;
+            return status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing;
         }
 
         public bool TryCancel(MotionHandle handle, bool checkIsInSequence = true)
@@ -260,7 +347,14 @@ namespace LitMotion
 
         public void Cancel(MotionHandle handle, bool checkIsInSequence = true)
         {
-            switch (TryCancelCore(handle, checkIsInSequence))
+            var error = TryCancelCore(handle, checkIsInSequence);
+            if (error != 0) ThrowCancelError(error);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ThrowCancelError(int error)
+        {
+            switch (error)
             {
                 case 1:
                     Error.MotionNotExists();
@@ -283,11 +377,11 @@ namespace LitMotion
                 return 1;
             }
 
-            ref var dataRef = ref unmanagedDataArray[denseIndex];
-            ref var state = ref dataRef.Core.State;
+            ref var state = ref unmanagedDataArray[denseIndex].Core.State;
+            var status = state.Status;
 
-            if (state.Status is MotionStatus.None or MotionStatus.Canceled ||
-                (state.Status is MotionStatus.Completed && !state.IsPreserved))
+            if (status is MotionStatus.None or MotionStatus.Canceled ||
+                (status is MotionStatus.Completed && !state.IsPreserved))
             {
                 return 2;
             }
@@ -299,8 +393,7 @@ namespace LitMotion
 
             state.Status = MotionStatus.Canceled;
 
-            ref var managedData = ref managedDataArray[denseIndex];
-            managedData.InvokeOnCancel();
+            managedDataArray[denseIndex].InvokeOnCancel();
 
             return 0;
         }
@@ -312,7 +405,14 @@ namespace LitMotion
 
         public void Complete(MotionHandle handle, bool checkIsInSequence = true)
         {
-            switch (TryCompleteCore(handle, checkIsInSequence))
+            var error = TryCompleteCore(handle, checkIsInSequence);
+            if (error != 0) ThrowCompleteError(error);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ThrowCompleteError(int error)
+        {
+            switch (error)
             {
                 case 1:
                     Error.MotionNotExists();
@@ -324,22 +424,23 @@ namespace LitMotion
                     Error.MotionIsInSequence();
                     return;
                 case 4:
-                    throw new InvalidOperationException("Complete was ignored because it is not possible to complete a motion that loops infinitely. If you want to end the motion, call Cancel() instead.");
+                    Error.InfiniteLoopComplete();
+                    return;
             }
         }
 
         int TryCompleteCore(MotionHandle handle, bool checkIsInSequence)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
+            var denseIndex = slot.DenseIndex;
 
-            if (IsDenseIndexOutOfRange(slot.DenseIndex) || IsInvalidVersion(slot.Version, handle))
+            if (IsDenseIndexOutOfRange(denseIndex) || IsInvalidVersion(slot.Version, handle))
             {
                 return 1;
             }
 
-            ref var dataRef = ref unmanagedDataArray[slot.DenseIndex];
+            ref var dataRef = ref unmanagedDataArray[denseIndex];
             ref var state = ref dataRef.Core.State;
-            ref var parameters = ref dataRef.Core.Parameters;
 
             if (state.Status is MotionStatus.None or MotionStatus.Canceled or MotionStatus.Completed)
             {
@@ -351,21 +452,18 @@ namespace LitMotion
                 return 3;
             }
 
-            if (parameters.Loops < 0)
+            if (dataRef.Core.Parameters.Loops < 0)
             {
                 return 4;
             }
 
             dataRef.Complete<TAdapter>(out var result);
 
-            ref var managedData = ref managedDataArray[slot.DenseIndex];
-            try
+            ref var managedData = ref managedDataArray[denseIndex];
+            var action = managedData.UpdateAction;
+            if (action != null)
             {
-                managedData.UpdateUnsafe(result);
-            }
-            catch (Exception ex)
-            {
-                MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
+                InvokeCompleteUpdate(ref managedData, action, in result);
             }
 
             if (state.WasLoopCompleted)
@@ -378,56 +476,78 @@ namespace LitMotion
             return 0;
         }
 
-        public unsafe void SetTime(MotionHandle handle, double time, bool checkIsInSequence = true)
+        static void InvokeCompleteUpdate(ref ManagedMotionData managedData, object action, in TValue result)
+        {
+            try
+            {
+                managedData.InvokeUpdateAction(action, in result);
+            }
+            catch (Exception ex)
+            {
+                MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
+            }
+        }
+
+        public void SetTime(MotionHandle handle, double time, bool checkIsInSequence = true)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
-
             var denseIndex = slot.DenseIndex;
-            if (IsDenseIndexOutOfRange(denseIndex)) Error.MotionNotExists();
-
-            var version = slot.Version;
-            if (version <= 0 || version != handle.Version) Error.MotionNotExists();
-
-            fixed (MotionData<TValue, TOptions>* arrayPtr = unmanagedDataArray)
+            if (IsDenseIndexOutOfRange(denseIndex) || IsInvalidVersion(slot.Version, handle))
             {
-                var dataPtr = arrayPtr + denseIndex;
-                ref var state = ref dataPtr->Core.State;
+                Error.MotionNotExists();
+            }
 
-                if (checkIsInSequence && state.IsInSequence) Error.MotionIsInSequence();
+            ref var dataRef = ref unmanagedDataArray[denseIndex];
+            ref var state = ref dataRef.Core.State;
 
-                dataPtr->Update<TAdapter>(time, out var result);
+            if (checkIsInSequence && state.IsInSequence)
+            {
+                Error.MotionIsInSequence();
+            }
 
-                var status = state.Status;
-                ref var managedData = ref managedDataArray[denseIndex];
+            dataRef.Update<TAdapter>(time, out var result);
 
-                if (status is MotionStatus.Playing or MotionStatus.Completed || (status == MotionStatus.Delayed && !managedData.SkipValuesDuringDelay))
+            var status = state.Status;
+            ref var managedData = ref managedDataArray[denseIndex];
+
+            if (status is MotionStatus.Playing or MotionStatus.Completed || (status == MotionStatus.Delayed && !managedData.SkipValuesDuringDelay))
+            {
+                var action = managedData.UpdateAction;
+                if (action != null)
                 {
                     try
                     {
-                        managedData.UpdateUnsafe(result);
+                        managedData.InvokeUpdateAction(action, in result);
                     }
                     catch (Exception ex)
                     {
-                        MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
-                        if (managedData.CancelOnError)
-                        {
-                            state.Status = MotionStatus.Canceled;
-                            managedData.OnCancelAction?.Invoke();
-                            return;
-                        }
-                    }
-
-                    if (state.WasLoopCompleted)
-                    {
-                        managedData.InvokeOnLoopComplete(state.CompletedLoops);
-                    }
-
-                    if (status is MotionStatus.Completed && state.WasStatusChanged)
-                    {
-                        managedData.InvokeOnComplete();
+                        if (!HandleSetTimeException(ex, ref managedData, ref state)) return;
                     }
                 }
+
+                if (state.WasLoopCompleted)
+                {
+                    managedData.InvokeOnLoopComplete(state.CompletedLoops);
+                }
+
+                if (status is MotionStatus.Completed && state.WasStatusChanged)
+                {
+                    managedData.InvokeOnComplete();
+                }
             }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static bool HandleSetTimeException(Exception ex, ref ManagedMotionData managedData, ref MotionData.MotionState state)
+        {
+            MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
+            if (managedData.CancelOnError)
+            {
+                state.Status = MotionStatus.Canceled;
+                managedData.OnCancelAction?.Invoke();
+                return false;
+            }
+            return true;
         }
 
         public void AddToSequence(MotionHandle handle, out double motionDuration)
@@ -437,13 +557,13 @@ namespace LitMotion
 
             if (dataRef.Core.State.Status is not MotionStatus.Scheduled)
             {
-                throw new ArgumentException("Cannot add a running motion to a sequence.");
+                Error.SequenceMotionNotScheduled();
             }
 
-            motionDuration = handle.TotalDuration;
+            motionDuration = dataRef.Core.Parameters.TotalDuration;
             if (double.IsInfinity(motionDuration))
             {
-                throw new ArgumentException("Cannot add an infinitely looping motion to a sequence.");
+                Error.SequenceMotionInfiniteDuration();
             }
 
             dataRef.Core.State.IsPreserved = true;
@@ -479,9 +599,10 @@ namespace LitMotion
         ref SparseSetCore.Slot GetSlotWithVarify(MotionHandle handle, bool checkIsInSequence = true)
         {
             ref var slot = ref sparseSetCore.GetSlotRefUnchecked(handle.Index);
-            if (IsDenseIndexOutOfRange(slot.DenseIndex)) Error.MotionNotExists();
+            var denseIndex = slot.DenseIndex;
+            if (IsDenseIndexOutOfRange(denseIndex)) Error.MotionNotExists();
 
-            ref var dataRef = ref unmanagedDataArray[slot.DenseIndex];
+            ref var dataRef = ref unmanagedDataArray[denseIndex];
 
             if (IsInvalidVersion(slot.Version, handle) || dataRef.Core.State.Status == MotionStatus.None)
             {
@@ -509,7 +630,7 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         bool IsDenseIndexOutOfRange(int denseIndex)
         {
-            return denseIndex < 0 || denseIndex >= tail;
+            return (uint)denseIndex >= (uint)tail;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

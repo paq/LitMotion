@@ -10,6 +10,13 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void EnsureCapacity<T>(ref T[] array, int minimumCapacity)
         {
+            if (array != null && array.Length >= minimumCapacity) return;
+            EnsureCapacitySlow(ref array, minimumCapacity);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void EnsureCapacitySlow<T>(ref T[] array, int minimumCapacity)
+        {
             if (array == null)
             {
                 array = new T[minimumCapacity];
@@ -17,8 +24,7 @@ namespace LitMotion
             else
             {
                 var l = array.Length;
-                if (l >= minimumCapacity) return;
-
+                if (l == 0) l = 1;
                 while (l < minimumCapacity)
                 {
                     l *= 2;
@@ -31,6 +37,13 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void EnsureBufferCapacity(ref char[] buffer, int minimumCapacity)
         {
+            if (buffer != null && minimumCapacity <= buffer.Length) return;
+            EnsureBufferCapacitySlow(ref buffer, minimumCapacity);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void EnsureBufferCapacitySlow(ref char[] buffer, int minimumCapacity)
+        {
             if (buffer == null)
             {
                 Error.ArgumentNull(nameof(buffer));
@@ -42,14 +55,13 @@ namespace LitMotion
                 int num = minimumCapacity;
                 if (num < 256)
                 {
-                    num = 256;
-                    FastResize(ref buffer, num);
+                    FastResize(ref buffer, 256);
                     return;
                 }
 
                 if (current == ArrayMaxSize)
                 {
-                    throw new InvalidOperationException("char[] size reached maximum size of array(0x7FFFFFC7).");
+                    Error.MaxArraySizeReached();
                 }
 
                 var newSize = unchecked(current * 2);
@@ -57,22 +69,19 @@ namespace LitMotion
                 {
                     num = ArrayMaxSize;
                 }
-                else
+                else if (num < newSize)
                 {
-                    if (num < newSize)
-                    {
-                        num = newSize;
-                    }
+                    num = newSize;
                 }
 
                 FastResize(ref buffer, num);
             }
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public static void FastResize(ref char[] array, int newSize)
         {
-            if (newSize < 0) throw new ArgumentOutOfRangeException(nameof(newSize));
+            if (newSize < 0) Error.ArgumentOutOfRange(nameof(newSize));
 
             char[] array2 = array;
             if (array2 == null)
@@ -84,7 +93,7 @@ namespace LitMotion
             if (array2.Length != newSize)
             {
                 char[] array3 = new char[newSize];
-                Buffer.BlockCopy(array2, 0, array3, 0, (array2.Length > newSize) ? newSize : array2.Length);
+                Buffer.BlockCopy(array2, 0, array3, 0, ((array2.Length > newSize) ? newSize : array2.Length) * sizeof(char));
                 array = array3;
             }
         }

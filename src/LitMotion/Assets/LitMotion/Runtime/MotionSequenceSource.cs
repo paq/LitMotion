@@ -60,7 +60,19 @@ namespace LitMotion
             this.duration = duration;
             this.time = 0;
 
-            if (itemBuffer != null) Array.Sort(itemBuffer, 0, itemCount);
+            if (itemBuffer != null && itemCount > 1 && !IsSorted(itemBuffer, itemCount))
+            {
+                Array.Sort(itemBuffer, 0, itemCount);
+            }
+        }
+
+        static bool IsSorted(MotionSequenceItem[] buffer, int count)
+        {
+            for (int i = 1; i < count; i++)
+            {
+                if (buffer[i].Position < buffer[i - 1].Position) return false;
+            }
+            return true;
         }
 
         MotionSequenceSource()
@@ -93,19 +105,23 @@ namespace LitMotion
             {
                 time = value;
 
-                var span = Items;
-                var index = span.Length - 1;
+                var buffer = itemBuffer;
+                var count = itemCount;
+                if (buffer == null || count == 0) return;
+
+                var index = count - 1;
                 while (index >= 0)
                 {
-                    var item = span[index];
-                    if (item.Position < time) break;
-                    MotionManager.SetTime(item.Handle, time - item.Position, false);
+                    ref var item = ref buffer[index];
+                    if (item.Position < value) break;
+                    MotionManager.SetTime(item.Handle, value - item.Position, false);
                     index--;
                 }
 
-                foreach (var item in span[..(index + 1)])
+                for (int i = 0; i <= index; i++)
                 {
-                    MotionManager.SetTime(item.Handle, time - item.Position, false);
+                    ref var item = ref buffer[i];
+                    MotionManager.SetTime(item.Handle, value - item.Position, false);
                 }
             }
         }

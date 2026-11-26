@@ -15,11 +15,8 @@ namespace LitMotion.Adapters
     {
         public FixedString32Bytes Evaluate(ref FixedString32Bytes startValue, ref FixedString32Bytes endValue, ref StringOptions options, in MotionEvaluationContext context)
         {
-            var start = startValue;
-            var end = endValue;
-            var customScrambleChars = options.CustomScrambleChars;
             var randomState = RandomHelper.Create(options.RandomSeed, context.Time);
-            FixedStringHelper.Interpolate(ref start, ref end, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref customScrambleChars, out var result);
+            FixedStringHelper.Interpolate(ref startValue, ref endValue, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref options.CustomScrambleChars, out var result);
             return result;
         }
     }
@@ -28,11 +25,8 @@ namespace LitMotion.Adapters
     {
         public FixedString64Bytes Evaluate(ref FixedString64Bytes startValue, ref FixedString64Bytes endValue, ref StringOptions options, in MotionEvaluationContext context)
         {
-            var start = startValue;
-            var end = endValue;
-            var customScrambleChars = options.CustomScrambleChars;
             var randomState = RandomHelper.Create(options.RandomSeed, context.Time);
-            FixedStringHelper.Interpolate(ref start, ref end, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref customScrambleChars, out var result);
+            FixedStringHelper.Interpolate(ref startValue, ref endValue, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref options.CustomScrambleChars, out var result);
             return result;
         }
     }
@@ -41,11 +35,8 @@ namespace LitMotion.Adapters
     {
         public FixedString128Bytes Evaluate(ref FixedString128Bytes startValue, ref FixedString128Bytes endValue, ref StringOptions options, in MotionEvaluationContext context)
         {
-            var start = startValue;
-            var end = endValue;
-            var customScrambleChars = options.CustomScrambleChars;
             var randomState = RandomHelper.Create(options.RandomSeed, context.Time);
-            FixedStringHelper.Interpolate(ref start, ref end, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref customScrambleChars, out var result);
+            FixedStringHelper.Interpolate(ref startValue, ref endValue, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref options.CustomScrambleChars, out var result);
             return result;
         }
     }
@@ -54,11 +45,8 @@ namespace LitMotion.Adapters
     {
         public FixedString512Bytes Evaluate(ref FixedString512Bytes startValue, ref FixedString512Bytes endValue, ref StringOptions options, in MotionEvaluationContext context)
         {
-            var start = startValue;
-            var end = endValue;
-            var customScrambleChars = options.CustomScrambleChars;
             var randomState = RandomHelper.Create(options.RandomSeed, context.Time);
-            FixedStringHelper.Interpolate(ref start, ref end, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref customScrambleChars, out var result);
+            FixedStringHelper.Interpolate(ref startValue, ref endValue, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref options.CustomScrambleChars, out var result);
             return result;
         }
     }
@@ -67,11 +55,8 @@ namespace LitMotion.Adapters
     {
         public FixedString4096Bytes Evaluate(ref FixedString4096Bytes startValue, ref FixedString4096Bytes endValue, ref StringOptions options, in MotionEvaluationContext context)
         {
-            var start = startValue;
-            var end = endValue;
-            var customScrambleChars = options.CustomScrambleChars;
             var randomState = RandomHelper.Create(options.RandomSeed, context.Time);
-            FixedStringHelper.Interpolate(ref start, ref end, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref customScrambleChars, out var result);
+            FixedStringHelper.Interpolate(ref startValue, ref endValue, context.Progress, options.ScrambleMode, options.RichTextEnabled, ref randomState, ref options.CustomScrambleChars, out var result);
             return result;
         }
     }

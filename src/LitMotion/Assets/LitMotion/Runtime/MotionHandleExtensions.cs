@@ -132,6 +132,7 @@ namespace LitMotion
         /// </summary>
         /// <param name="handle">This motion handle</param>
         /// <param name="compositeMotionHandle">target CompositeMotionHandle</param>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static MotionHandle AddTo(this MotionHandle handle, CompositeMotionHandle compositeMotionHandle)
         {
             compositeMotionHandle.Add(handle);

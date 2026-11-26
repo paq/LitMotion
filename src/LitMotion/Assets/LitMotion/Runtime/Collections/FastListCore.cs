@@ -27,6 +27,21 @@ namespace LitMotion.Collections
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Add(T element)
         {
+            var arr = array;
+            var index = tailIndex;
+            if (arr != null && (uint)index < (uint)arr.Length)
+            {
+                arr[index] = element;
+                tailIndex = index + 1;
+                return;
+            }
+
+            AddSlow(element);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void AddSlow(T element)
+        {
             if (array == null)
             {
                 array = new T[InitialCapacity];
@@ -94,7 +109,7 @@ namespace LitMotion.Collections
 
         readonly void CheckIndex(int index)
         {
-            if (index < 0 || index > tailIndex) throw new IndexOutOfRangeException();
+            if ((uint)index > (uint)tailIndex) Error.IndexOutOfRange();
         }
     }
 }

@@ -94,6 +94,21 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         void AddItem(in MotionSequenceItem item)
         {
+            var buf = buffer;
+            var idx = count;
+            if (buf != null && (uint)idx < (uint)buf.Length)
+            {
+                buf[idx] = item;
+                count = idx + 1;
+                return;
+            }
+
+            AddItemSlow(in item);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void AddItemSlow(in MotionSequenceItem item)
+        {
             if (buffer == null)
             {
                 buffer = ArrayPool<MotionSequenceItem>.Shared.Rent(32);
@@ -180,9 +195,10 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         readonly void CheckIsDisposed()
         {
-            if (source == null || source.Version != version)
+            var src = source;
+            if (src == null || src.Version != version)
             {
-                throw new InvalidOperationException("MotionSequenuceBuilder is either not initialized or has already run.");
+                Error.MotionSequenceBuilderDisposed();
             }
         }
     }
