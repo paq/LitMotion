@@ -1097,7 +1097,7 @@ namespace LitMotion
                         int kLimit = endIdx - pageBase;
                         if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
 
-                        var sPage = sPages[p];
+                        var sPage = sPages[p].Page;
                         var btBase = btPtr + pageBase;
 
                         if (vk == 1)
@@ -1108,7 +1108,7 @@ namespace LitMotion
                                 for (; k < kLimit; k++)
                                 {
                                     byte bt = btBase[k];
-                                    var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                    var tr = UnsafeUtility.As<object, Transform>(ref sPage[k].State);
                                     if (bt == TransformBindTarget.Position) tr.position = v3Base[k];
                                     else if (bt == TransformBindTarget.LocalPosition) tr.localPosition = v3Base[k];
                                     else tr.localScale = v3Base[k];
@@ -1128,7 +1128,7 @@ namespace LitMotion
                                     byte bt = btBase[k];
                                     if (bt != 0)
                                     {
-                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k].State);
                                         if (bt == TransformBindTarget.Position) tr.position = v3Base[k];
                                         else if (bt == TransformBindTarget.LocalPosition) tr.localPosition = v3Base[k];
                                         else tr.localScale = v3Base[k];
@@ -1153,7 +1153,7 @@ namespace LitMotion
                                     byte bt = btBase[k];
                                     if (bt != 0)
                                     {
-                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k]);
+                                        var tr = UnsafeUtility.As<object, Transform>(ref sPage[k].State);
                                         if (bt == TransformBindTarget.Rotation) tr.rotation = qBase[k];
                                         else tr.localRotation = qBase[k];
 
@@ -1184,17 +1184,17 @@ namespace LitMotion
                         int kLimit = endIdx - pageBase;
                         if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
 
-                        var aPage = p < aPages.Length ? aPages[p] : null;
+                        var aPage = p < aPages.Length ? aPages[p].Page : null;
                         if (aPage != null)
                         {
-                            var sPage = sPages[p];
+                            var sPage = sPages[p].Page;
                             var outBase = outputPtr + pageBase;
                             if (allBound)
                             {
                                 for (; k < kLimit; k++)
                                 {
-                                    var action = aPage[k];
-                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                    var action = aPage[k].Action;
+                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k].State);
                                     if (s.stateVersion != expectedVersion)
                                     {
                                         s.EnsurePipelineCompleted();
@@ -1207,10 +1207,10 @@ namespace LitMotion
                             {
                                 for (; k < kLimit; k++)
                                 {
-                                    var action = aPage[k];
+                                    var action = aPage[k].Action;
                                     if (action != null)
                                     {
-                                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k].State);
                                         if (s.stateVersion != expectedVersion)
                                         {
                                             s.EnsurePipelineCompleted();
@@ -1237,8 +1237,8 @@ namespace LitMotion
                     int kLimit = endIdx - pageBase;
                     if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
 
-                    var sPage = sPages[p];
-                    var aPage = aPages != null && p < aPages.Length ? aPages[p] : null;
+                    var sPage = sPages[p].Page;
+                    var aPage = aPages != null && p < aPages.Length ? aPages[p].Page : null;
                     var outBase = outputPtr + pageBase;
                     var btBase = bindTargets + pageBase;
 
@@ -1249,7 +1249,7 @@ namespace LitMotion
                             byte bt = btBase[k];
                             if (bt != 0)
                             {
-                                MotionCallbackInvoke.InvokeTransform(sPage[k], bt, in outBase[k]);
+                                MotionCallbackInvoke.InvokeTransform(sPage[k].State, bt, in outBase[k]);
                                 if (s.stateVersion != expectedVersion)
                                 {
                                     s.EnsurePipelineCompleted();
@@ -1259,10 +1259,10 @@ namespace LitMotion
                             }
                             else if (aPage != null)
                             {
-                                var action = aPage[k];
+                                var action = aPage[k].Action;
                                 if (action != null)
                                 {
-                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k]);
+                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outBase[k], sPage[k].State);
                                     if (s.stateVersion != expectedVersion)
                                     {
                                         s.EnsurePipelineCompleted();
@@ -1308,7 +1308,7 @@ namespace LitMotion
                     int kLimit = endIdx - pageBase;
                     if (kLimit > MotionStorageBase.PageSize) kLimit = MotionStorageBase.PageSize;
 
-                    var aPage = aPages != null && p < aPages.Length ? aPages[p] : null;
+                    var aPage = aPages != null && p < aPages.Length ? aPages[p].Page : null;
                     if (aPage != null)
                     {
                         var outBase = outputPtr + pageBase;
@@ -1316,7 +1316,7 @@ namespace LitMotion
                         {
                             for (; k < kLimit; k++)
                             {
-                                var action = aPage[k];
+                                var action = aPage[k].Action;
                                 UnsafeUtility.As<object, Action<TValue>>(ref action)(outBase[k]);
                                 if (s.stateVersion != expectedVersion)
                                 {
@@ -1330,7 +1330,7 @@ namespace LitMotion
                         {
                             for (; k < kLimit; k++)
                             {
-                                var action = aPage[k];
+                                var action = aPage[k].Action;
                                 if (action != null)
                                 {
                                     UnsafeUtility.As<object, Action<TValue>>(ref action)(outBase[k]);
@@ -1372,7 +1372,7 @@ namespace LitMotion
             {
                 for (; idx < endIdx; idx++)
                 {
-                    byte bt = btPtr[idx];
+                    byte bt = btPtr != null ? btPtr[idx] : (byte)0;
                     var action = bt == 0 ? s.GetAction(idx) : null;
                     if (bt != 0 || action != null)
                     {
@@ -1468,7 +1468,7 @@ namespace LitMotion
                 var status = (MotionStatus)s.statusPtr[i];
                 if (status == MotionStatus.Playing)
                 {
-                    byte bt = s.bindTargetsPtr[i];
+                    byte bt = s.bindTargetsPtr != null ? s.bindTargetsPtr[i] : (byte)0;
                     var action = bt == 0 ? s.GetAction(i) : null;
                     if (bt != 0 || action != null)
                     {
@@ -1508,7 +1508,7 @@ namespace LitMotion
 
             if (status == MotionStatus.Completed || !hasCold || !s.managedDataArray[index].SkipValuesDuringDelay)
             {
-                byte bt = s.bindTargetsPtr[index];
+                byte bt = s.bindTargetsPtr != null ? s.bindTargetsPtr[index] : (byte)0;
                 var action = bt == 0 ? s.GetAction(index) : null;
                 if (bt != 0 || action != null)
                 {

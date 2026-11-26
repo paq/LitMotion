@@ -268,6 +268,21 @@ namespace LitMotion
         }
     }
 
+    internal struct CallbackStateSlot
+    {
+        public object State;
+    }
+
+    internal struct CallbackActionSlot
+    {
+        public object Action;
+    }
+
+    internal struct PageRef<T> where T : class
+    {
+        public T Page;
+    }
+
     [Il2CppSetOption(Option.NullChecks, false)]
     [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal abstract unsafe class MotionStorageBase : IMotionStorage, IDisposable
@@ -323,8 +338,8 @@ namespace LitMotion
 
         internal UpdateRunnerBase activePipelineRunner;
         internal SparseSetCore sparseSetCore = new(InitialCapacity);
-        internal object[][] statePages = new object[64][];
-        internal object[][] actionPages;
+        internal PageRef<CallbackStateSlot[]>[] statePages = new PageRef<CallbackStateSlot[]>[64];
+        internal PageRef<CallbackActionSlot[]>[] actionPages;
         internal ManagedMotionData[] managedDataArray;
         internal AnimationCurveData[] curvesArray;
         internal int[] completedIndexArray;
@@ -339,15 +354,23 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static object[] AllocatePage(object[][] pages, int pageIndex)
+        internal static CallbackStateSlot[] AllocateStatePage(PageRef<CallbackStateSlot[]>[] pages, int pageIndex)
         {
-            var page = new object[PageSize];
-            pages[pageIndex] = page;
+            var page = new CallbackStateSlot[PageSize];
+            pages[pageIndex].Page = page;
             return page;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal static object[][] GrowPageSpine(ref object[][] spine, int minPageIndex)
+        internal static CallbackActionSlot[] AllocateActionPage(PageRef<CallbackActionSlot[]>[] pages, int pageIndex)
+        {
+            var page = new CallbackActionSlot[PageSize];
+            pages[pageIndex].Page = page;
+            return page;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static PageRef<CallbackStateSlot[]>[] GrowStateSpine(ref PageRef<CallbackStateSlot[]>[] spine, int minPageIndex)
         {
             int newLen = spine.Length;
             while (newLen <= minPageIndex) newLen *= 2;
@@ -356,9 +379,18 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        internal object[][] InitActionSpine()
+        internal static PageRef<CallbackActionSlot[]>[] GrowActionSpine(ref PageRef<CallbackActionSlot[]>[] spine, int minPageIndex)
         {
-            var spine = new object[statePages.Length][];
+            int newLen = spine.Length;
+            while (newLen <= minPageIndex) newLen *= 2;
+            Array.Resize(ref spine, newLen);
+            return spine;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal PageRef<CallbackActionSlot[]>[] InitActionSpine()
+        {
+            var spine = new PageRef<CallbackActionSlot[]>[statePages.Length];
             actionPages = spine;
             return spine;
         }
@@ -368,9 +400,9 @@ namespace LitMotion
         {
             int p = denseIndex >> PageShift;
             var sPages = statePages;
-            if ((uint)p >= (uint)sPages.Length) sPages = GrowPageSpine(ref statePages, p);
-            var sPage = sPages[p] ?? AllocatePage(sPages, p);
-            sPage[denseIndex & PageMask] = state;
+            if ((uint)p >= (uint)sPages.Length) sPages = GrowStateSpine(ref statePages, p);
+            var sPage = sPages[p].Page ?? AllocateStatePage(sPages, p);
+            sPage[denseIndex & PageMask].State = state;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -379,21 +411,21 @@ namespace LitMotion
             int p = denseIndex >> PageShift;
             int off = denseIndex & PageMask;
             var sPages = statePages;
-            if ((uint)p >= (uint)sPages.Length) sPages = GrowPageSpine(ref statePages, p);
-            var sPage = sPages[p] ?? AllocatePage(sPages, p);
-            sPage[off] = state;
+            if ((uint)p >= (uint)sPages.Length) sPages = GrowStateSpine(ref statePages, p);
+            var sPage = sPages[p].Page ?? AllocateStatePage(sPages, p);
+            sPage[off].State = state;
 
             var aPages = actionPages ?? InitActionSpine();
-            if ((uint)p >= (uint)aPages.Length) aPages = GrowPageSpine(ref actionPages, p);
-            var aPage = aPages[p] ?? AllocatePage(aPages, p);
-            aPage[off] = action;
+            if ((uint)p >= (uint)aPages.Length) aPages = GrowActionSpine(ref actionPages, p);
+            var aPage = aPages[p].Page ?? AllocateActionPage(aPages, p);
+            aPage[off].Action = action;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal object GetState(int denseIndex)
         {
-            var sPage = statePages[denseIndex >> PageShift];
-            return sPage?[denseIndex & PageMask];
+            var sPage = statePages[denseIndex >> PageShift].Page;
+            return sPage != null ? sPage[denseIndex & PageMask].State : null;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -403,8 +435,8 @@ namespace LitMotion
             if (aPages == null) return null;
             int p = denseIndex >> PageShift;
             if ((uint)p >= (uint)aPages.Length) return null;
-            var aPage = aPages[p];
-            return aPage?[denseIndex & PageMask];
+            var aPage = aPages[p].Page;
+            return aPage != null ? aPage[denseIndex & PageMask].Action : null;
         }
 
         internal void PreallocateCallbackPages(int count, bool includeActions)
@@ -412,19 +444,19 @@ namespace LitMotion
             int numPages = (count + PageSize - 1) >> PageShift;
             if (numPages <= 0) return;
 
-            if (statePages.Length < numPages) GrowPageSpine(ref statePages, numPages - 1);
+            if (statePages.Length < numPages) GrowStateSpine(ref statePages, numPages - 1);
             for (int p = 0; p < numPages; p++)
             {
-                statePages[p] ??= new object[PageSize];
+                statePages[p].Page ??= new CallbackStateSlot[PageSize];
             }
 
             if (includeActions)
             {
                 var aPages = actionPages ?? InitActionSpine();
-                if (aPages.Length < numPages) aPages = GrowPageSpine(ref actionPages, numPages - 1);
+                if (aPages.Length < numPages) aPages = GrowActionSpine(ref actionPages, numPages - 1);
                 for (int p = 0; p < numPages; p++)
                 {
-                    aPages[p] ??= new object[PageSize];
+                    aPages[p].Page ??= new CallbackActionSlot[PageSize];
                 }
             }
         }
@@ -439,7 +471,7 @@ namespace LitMotion
             int sMax = lastPage < sPages.Length ? lastPage : sPages.Length - 1;
             for (int p = 0; p <= sMax; p++)
             {
-                var page = sPages[p];
+                var page = sPages[p].Page;
                 if (page != null)
                 {
                     int len = p == lastPage ? lastCount : PageSize;
@@ -453,7 +485,7 @@ namespace LitMotion
                 int aMax = lastPage < aPages.Length ? lastPage : aPages.Length - 1;
                 for (int p = 0; p <= aMax; p++)
                 {
-                    var page = aPages[p];
+                    var page = aPages[p].Page;
                     if (page != null)
                     {
                         int len = p == lastPage ? lastCount : PageSize;
@@ -783,6 +815,7 @@ namespace LitMotion
         void ReallocateSlab(int newCap)
         {
             bool hasOpts = hasOptions;
+            bool hasBindTargets = valueKind != 0;
             long offset = 0;
             long offHeader = offset; offset = Align64(offset + sizeof(MotionSlabHeader));
             long offKernelData = offset; offset = Align64(offset + sizeof(BurstKernelData));
@@ -793,7 +826,11 @@ namespace LitMotion
             long offColdCore = offset; offset = Align64(offset + (long)newCap * sizeof(MotionColdCore));
             long offStatus = offset; offset = Align64(offset + newCap);
             long offEases = offset; offset = Align64(offset + newCap);
-            long offBindTargets = offset; offset = Align64(offset + newCap);
+            long offBindTargets = offset;
+            if (hasBindTargets)
+            {
+                offset = Align64(offset + newCap);
+            }
             long offSparseLookup = offset; offset = Align64(offset + (long)newCap * sizeof(SparseIndex));
             long offStartValues = offset; offset = Align64(offset + (long)newCap * sizeof(TValue));
             long offEndValues = offset; offset = Align64(offset + (long)newCap * sizeof(TValue));
@@ -814,7 +851,10 @@ namespace LitMotion
                 UnsafeUtility.MemCpy(newSlab + offColdCore, coldCorePtr, (long)copyCount * sizeof(MotionColdCore));
                 UnsafeUtility.MemCpy(newSlab + offStatus, statusPtr, copyCount);
                 UnsafeUtility.MemCpy(newSlab + offEases, easesPtr, copyCount);
-                UnsafeUtility.MemCpy(newSlab + offBindTargets, bindTargetsPtr, copyCount);
+                if (hasBindTargets)
+                {
+                    UnsafeUtility.MemCpy(newSlab + offBindTargets, bindTargetsPtr, copyCount);
+                }
                 UnsafeUtility.MemCpy(newSlab + offSparseLookup, sparseIndexLookupPtr, (long)copyCount * sizeof(SparseIndex));
                 UnsafeUtility.MemCpy(newSlab + offStartValues, startValuesPtr, (long)copyCount * sizeof(TValue));
                 UnsafeUtility.MemCpy(newSlab + offEndValues, endValuesPtr, (long)copyCount * sizeof(TValue));
@@ -840,7 +880,7 @@ namespace LitMotion
             coldCorePtr = (MotionColdCore*)(newSlab + offColdCore);
             statusPtr = newSlab + offStatus;
             easesPtr = newSlab + offEases;
-            bindTargetsPtr = newSlab + offBindTargets;
+            bindTargetsPtr = hasBindTargets ? (newSlab + offBindTargets) : null;
             sparseIndexLookupPtr = (SparseIndex*)(newSlab + offSparseLookup);
             startValuesBytePtr = newSlab + offStartValues;
             endValuesBytePtr = newSlab + offEndValues;
@@ -901,6 +941,13 @@ namespace LitMotion
         internal ManagedMotionData[] GetManagedDataArray() => managedDataArray;
 
         [MethodImpl(MethodImplOptions.NoInlining)]
+        void GrowColdArrays(int newCap)
+        {
+            if (curvesArray != null) ArrayHelper.EnsureCapacity(ref curvesArray, newCap);
+            if (managedDataArray != null) ArrayHelper.EnsureCapacity(ref managedDataArray, newCap);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
         public void EnsureCapacity(int minimumCapacity)
         {
             EnsurePipelineCompleted();
@@ -914,8 +961,7 @@ namespace LitMotion
                 newCap = newCap < 65536 ? newCap * 4 : newCap * 2;
             }
 
-            if (curvesArray != null) ArrayHelper.EnsureCapacity(ref curvesArray, newCap);
-            if (managedDataArray != null) ArrayHelper.EnsureCapacity(ref managedDataArray, newCap);
+            if (curvesArray != null || managedDataArray != null) GrowColdArrays(newCap);
             ReallocateSlab(newCap);
         }
 
@@ -924,8 +970,7 @@ namespace LitMotion
         {
             int newCap = slabCapacity < 65536 ? slabCapacity * 4 : slabCapacity * 2;
             sparseSetCore.EnsureCapacity(newCap);
-            if (curvesArray != null) ArrayHelper.EnsureCapacity(ref curvesArray, newCap);
-            if (managedDataArray != null) ArrayHelper.EnsureCapacity(ref managedDataArray, newCap);
+            if (curvesArray != null || managedDataArray != null) GrowColdArrays(newCap);
             ReallocateSlab(newCap);
         }
 
@@ -1074,7 +1119,7 @@ namespace LitMotion
             WriteCoreFromBuilder(ref builder, currentTail);
             MotionManager.MarkBatchDirty();
 
-            bindTargetsPtr[currentTail] = 0;
+            if (bindTargetsPtr != null) bindTargetsPtr[currentTail] = 0;
             if (action != null)
             {
                 SetStateAndAction(currentTail, state, action);
@@ -1238,7 +1283,7 @@ namespace LitMotion
             WriteCoreFromBuilder(ref builder, currentTail);
             MotionManager.MarkBatchDirty();
 
-            bindTargetsPtr[currentTail] = 0;
+            if (bindTargetsPtr != null) bindTargetsPtr[currentTail] = 0;
             var updateAction = builder.tempAction;
             byte sc = builder.stateCount;
             object storedState = null;
@@ -1305,7 +1350,7 @@ namespace LitMotion
             var newTail = tail - 1;
             tail = newTail;
 
-            byte removedTarget = bindTargetsPtr[denseIndex];
+            byte removedTarget = bindTargetsPtr != null ? bindTargetsPtr[denseIndex] : (byte)0;
             if (removedTarget != 0)
             {
                 updateActionCount--;
@@ -1358,7 +1403,7 @@ namespace LitMotion
                 coldCorePtr[denseIndex] = coldCorePtr[newTail];
                 statusPtr[denseIndex] = statusPtr[newTail];
                 easesPtr[denseIndex] = easesPtr[newTail];
-                bindTargetsPtr[denseIndex] = bindTargetsPtr[newTail];
+                if (bindTargetsPtr != null) bindTargetsPtr[denseIndex] = bindTargetsPtr[newTail];
                 startValuesPtr[denseIndex] = startValuesPtr[newTail];
                 endValuesPtr[denseIndex] = endValuesPtr[newTail];
                 if (hasOptions) optionsPtr[denseIndex] = optionsPtr[newTail];
@@ -1370,21 +1415,21 @@ namespace LitMotion
 
                 int tailP = newTail >> PageShift;
                 int tailOff = newTail & PageMask;
-                var tailSPage = statePages[tailP];
-                object movedState = tailSPage?[tailOff];
-                if (movedState != null || statePages[denseIndex >> PageShift] != null)
+                var tailSPage = statePages[tailP].Page;
+                object movedState = tailSPage != null ? tailSPage[tailOff].State : null;
+                if (movedState != null || statePages[denseIndex >> PageShift].Page != null)
                 {
                     SetStateOnly(denseIndex, movedState);
                 }
                 if (actionPages != null)
                 {
-                    var tailAPage = tailP < actionPages.Length ? actionPages[tailP] : null;
-                    object movedAction = tailAPage?[tailOff];
+                    var tailAPage = tailP < actionPages.Length ? actionPages[tailP].Page : null;
+                    object movedAction = tailAPage != null ? tailAPage[tailOff].Action : null;
                     int dstP = denseIndex >> PageShift;
-                    if (movedAction != null || (dstP < actionPages.Length && actionPages[dstP] != null))
+                    if (movedAction != null || (dstP < actionPages.Length && actionPages[dstP].Page != null))
                     {
-                        if (dstP >= actionPages.Length) GrowPageSpine(ref actionPages, dstP);
-                        (actionPages[dstP] ?? AllocatePage(actionPages, dstP))[denseIndex & PageMask] = movedAction;
+                        if (dstP >= actionPages.Length) GrowActionSpine(ref actionPages, dstP);
+                        (actionPages[dstP].Page ?? AllocateActionPage(actionPages, dstP))[denseIndex & PageMask].Action = movedAction;
                     }
                 }
 
@@ -1405,13 +1450,13 @@ namespace LitMotion
 
             int clearP = newTail >> PageShift;
             int clearOff = newTail & PageMask;
-            if (clearP < statePages.Length && statePages[clearP] != null)
+            if (clearP < statePages.Length && statePages[clearP].Page != null)
             {
-                statePages[clearP][clearOff] = null;
+                statePages[clearP].Page[clearOff].State = null;
             }
-            if (actionPages != null && clearP < actionPages.Length && actionPages[clearP] != null)
+            if (actionPages != null && clearP < actionPages.Length && actionPages[clearP].Page != null)
             {
-                actionPages[clearP][clearOff] = null;
+                actionPages[clearP].Page[clearOff].Action = null;
             }
             if (hasColdManaged && managedDataArray != null)
             {
@@ -1572,7 +1617,7 @@ namespace LitMotion
                     Time = timesPtr[denseIndex],
                 });
 
-            byte bt = bindTargetsPtr[denseIndex];
+            byte bt = bindTargetsPtr != null ? bindTargetsPtr[denseIndex] : (byte)0;
             var action = bt == 0 ? GetAction(denseIndex) : null;
             if (bt != 0 || action != null)
             {
@@ -1666,7 +1711,7 @@ namespace LitMotion
             if (status is MotionStatus.Playing or MotionStatus.Completed ||
                 (status == MotionStatus.Delayed && (!hasCold || !managedDataArray[denseIndex].SkipValuesDuringDelay)))
             {
-                byte bt = bindTargetsPtr[denseIndex];
+                byte bt = bindTargetsPtr != null ? bindTargetsPtr[denseIndex] : (byte)0;
                 var action = bt == 0 ? GetAction(denseIndex) : null;
                 if (bt != 0 || action != null)
                 {
