@@ -48,7 +48,7 @@ namespace LitMotion
         public string DebugName;
 #endif
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         protected bool ResetBase()
         {
             Version++;
@@ -63,23 +63,23 @@ namespace LitMotion
             CancelOnError = default;
             SkipValuesDuringDelay = default;
 
-            State0 = null;
+            if (State0 != null) State0 = null;
             if (StateCount > 1)
             {
-                State1 = null;
-                State2 = null;
+                if (State1 != null) State1 = null;
+                if (State2 != null) State2 = null;
             }
             StateCount = 0;
 
-            UpdateAction = null;
-            OnLoopCompleteAction = null;
-            OnCompleteAction = null;
-            OnCancelAction = null;
-            AnimationCurve = null;
-            Scheduler = null;
+            if (UpdateAction != null) UpdateAction = null;
+            if (OnLoopCompleteAction != null) OnLoopCompleteAction = null;
+            if (OnCompleteAction != null) OnCompleteAction = null;
+            if (OnCancelAction != null) OnCancelAction = null;
+            if (AnimationCurve != null) AnimationCurve = null;
+            if (Scheduler != null) Scheduler = null;
 
 #if LITMOTION_DEBUG
-            DebugName = null;
+            if (DebugName != null) DebugName = null;
 #endif
 
             return Version != ushort.MaxValue;
@@ -100,8 +100,9 @@ namespace LitMotion
         {
             var result = PoolRoot;
             if (result == null) return RentSlow();
-            PoolRoot = result.NextNode;
-            result.NextNode = null;
+            var next = result.NextNode;
+            PoolRoot = next;
+            if (next != null) result.NextNode = null;
             return result;
         }
 
@@ -114,7 +115,8 @@ namespace LitMotion
             buffer.Options = default;
             if (buffer.ResetBase())
             {
-                buffer.NextNode = PoolRoot;
+                var root = PoolRoot;
+                if (root != null) buffer.NextNode = root;
                 PoolRoot = buffer;
             }
         }

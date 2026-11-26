@@ -12,47 +12,117 @@ namespace LitMotion
     /// <typeparam name="TValue">The type of value to animate</typeparam>
     /// <typeparam name="TOptions">The type of special parameters given to the motion data</typeparam>
     /// <typeparam name="TAdapter">The type of adapter that support value animation</typeparam>
-    [BurstCompile]
+    [BurstCompile(CompileSynchronously = true)]
     public unsafe struct MotionUpdateJob<TValue, TOptions, TAdapter> : IJobParallelFor
         where TValue : unmanaged
         where TOptions : unmanaged, IMotionOptions
         where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
     {
-        [NativeDisableUnsafePtrRestriction] internal MotionData<TValue, TOptions>* DataPtr;
+        [NativeDisableUnsafePtrRestriction] internal MotionData* CorePtr;
+        [NativeDisableUnsafePtrRestriction] internal MotionValuePair<TValue>* ValuesPtr;
+        [NativeDisableUnsafePtrRestriction] internal TOptions* OptionsPtr;
+        [NativeDisableUnsafePtrRestriction] internal void* CurvesPtr;
+        [NativeDisableUnsafePtrRestriction] internal int* HasSpecialPtr;
         [ReadOnly] public double DeltaTime;
         [ReadOnly] public double UnscaledDeltaTime;
         [ReadOnly] public double RealDeltaTime;
+        [ReadOnly] internal byte SkipOutput;
+        [ReadOnly] internal byte FastMode;
 
         [WriteOnly] public NativeList<int>.ParallelWriter CompletedIndexList;
         [WriteOnly] public NativeArray<TValue> Output;
 
         public void Execute([AssumeRange(0, int.MaxValue)] int index)
         {
-            var ptr = DataPtr + index;
-            ref var state = ref ptr->Core.State;
-            ref var parameters = ref ptr->Core.Parameters;
+            var cPtr = CorePtr + index;
 
-            if (Hint.Likely(state.Status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing) ||
-                Hint.Unlikely(state.IsPreserved && state.Status is MotionStatus.Completed))
+            if (FastMode != 0)
             {
-                if (Hint.Unlikely(state.IsInSequence)) return;
-
-                var deltaTime = parameters.TimeKind switch
+                uint flags = 0u;
+                if (SkipOutput != 0)
                 {
-                    MotionTimeKind.Time => DeltaTime,
-                    MotionTimeKind.UnscaledTime => UnscaledDeltaTime,
-                    MotionTimeKind.Realtime => RealDeltaTime,
-                    _ => default
-                };
+                    BurstMotionKernels.StepFastStatusOnly(ref *cPtr, DeltaTime, ref flags);
+                }
+                else
+                {
+                    float progress = FastMode == 2
+                        ? BurstMotionKernels.StepFastRestartEased(ref *cPtr, DeltaTime, ref flags, out var currentTime)
+                        : BurstMotionKernels.StepFastAnyCore(ref *cPtr, DeltaTime, ref flags, out currentTime);
+
+                    var vPtr = ValuesPtr + index;
+                    TOptions defaultOpts = default;
+                    ref var optRef = ref (OptionsPtr != null ? ref OptionsPtr[index] : ref defaultOpts);
+                    Output[index] = default(TAdapter).Evaluate(
+                        ref vPtr->StartValue,
+                        ref vPtr->EndValue,
+                        ref optRef,
+                        new MotionEvaluationContext
+                        {
+                            Progress = progress,
+                            Time = currentTime,
+                        });
+                }
+
+                if (Hint.Unlikely(flags != 0u) && HasSpecialPtr != null)
+                {
+                    *HasSpecialPtr = 1;
+                }
+                return;
+            }
+
+            ref var state = ref cPtr->State;
+            ref var parameters = ref cPtr->Parameters;
+            var status = state.Status;
+
+            if (Hint.Likely(status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing) ||
+                Hint.Unlikely(state.IsPreserved && status is MotionStatus.Completed))
+            {
+                if (Hint.Unlikely(state.IsInSequence))
+                {
+                    if (HasSpecialPtr != null) *HasSpecialPtr = 1;
+                    return;
+                }
+
+                var tk = parameters.TimeKind;
+                var deltaTime = Hint.Likely(tk == MotionTimeKind.Time) ? DeltaTime
+                    : (tk == MotionTimeKind.UnscaledTime ? UnscaledDeltaTime
+                    : (tk == MotionTimeKind.Realtime ? RealDeltaTime : 0.0));
 
                 var time = state.Time + deltaTime * state.PlaybackSpeed;
-                ptr->Update<TAdapter>(time, out var result);
-                Output[index] = result;
+                if (SkipOutput != 0)
+                {
+                    cPtr->UpdateStatusOnly(time);
+                }
+                else
+                {
+                    cPtr->Update(time, CurvesPtr, index, out var progress);
+                    var vPtr = ValuesPtr + index;
+                    TOptions defaultOpts = default;
+                    ref var optRef = ref (OptionsPtr != null ? ref OptionsPtr[index] : ref defaultOpts);
+                    Output[index] = default(TAdapter).Evaluate(
+                        ref vPtr->StartValue,
+                        ref vPtr->EndValue,
+                        ref optRef,
+                        new MotionEvaluationContext
+                        {
+                            Progress = progress,
+                            Time = time,
+                        });
+                }
+
+                if (Hint.Unlikely(state.Status != MotionStatus.Playing || state.CompletedLoops > state.PrevCompletedLoops))
+                {
+                    if (HasSpecialPtr != null) *HasSpecialPtr = 1;
+                }
             }
-            else if ((!state.IsPreserved && state.Status is MotionStatus.Completed) || state.Status is MotionStatus.Canceled)
+            else
             {
-                CompletedIndexList.AddNoResize(index);
-                state.Status = MotionStatus.Disposed;
+                if (HasSpecialPtr != null) *HasSpecialPtr = 1;
+                if ((!state.IsPreserved && status is MotionStatus.Completed) || status is MotionStatus.Canceled)
+                {
+                    CompletedIndexList.AddNoResize(index);
+                    state.Status = MotionStatus.Disposed;
+                }
             }
         }
     }

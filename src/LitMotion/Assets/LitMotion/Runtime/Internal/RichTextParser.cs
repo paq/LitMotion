@@ -1,13 +1,10 @@
-using Unity.Burst;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
 
 namespace LitMotion
 {
-    [BurstCompile]
     internal static class RichTextParser
     {
-        [BurstCompile]
         public static void GetSymbols(ref FixedString32Bytes source, Allocator allocator, out UnsafeList<RichTextSymbol32Bytes> symbols, out int charCount)
         {
             symbols = new UnsafeList<RichTextSymbol32Bytes>(32, allocator);
@@ -72,7 +69,6 @@ namespace LitMotion
 
             buffer.Dispose();
         }
-        [BurstCompile]
         public static void GetSymbols(ref FixedString64Bytes source, Allocator allocator, out UnsafeList<RichTextSymbol64Bytes> symbols, out int charCount)
         {
             symbols = new UnsafeList<RichTextSymbol64Bytes>(32, allocator);
@@ -137,7 +133,6 @@ namespace LitMotion
 
             buffer.Dispose();
         }
-        [BurstCompile]
         public static void GetSymbols(ref FixedString128Bytes source, Allocator allocator, out UnsafeList<RichTextSymbol128Bytes> symbols, out int charCount)
         {
             symbols = new UnsafeList<RichTextSymbol128Bytes>(32, allocator);
@@ -202,7 +197,6 @@ namespace LitMotion
 
             buffer.Dispose();
         }
-        [BurstCompile]
         public static void GetSymbols(ref FixedString512Bytes source, Allocator allocator, out UnsafeList<RichTextSymbol512Bytes> symbols, out int charCount)
         {
             symbols = new UnsafeList<RichTextSymbol512Bytes>(32, allocator);
@@ -267,7 +261,6 @@ namespace LitMotion
 
             buffer.Dispose();
         }
-        [BurstCompile]
         public static void GetSymbols(ref FixedString4096Bytes source, Allocator allocator, out UnsafeList<RichTextSymbol4096Bytes> symbols, out int charCount)
         {
             symbols = new UnsafeList<RichTextSymbol4096Bytes>(32, allocator);

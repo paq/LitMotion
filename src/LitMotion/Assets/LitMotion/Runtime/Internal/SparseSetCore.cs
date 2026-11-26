@@ -29,90 +29,76 @@ namespace LitMotion
 
         Slot[] slots;
         int freeSlot = -1;
+        int nextUnused;
 
         public int Capacity => slots.Length;
 
         public SparseSetCore(int initialCapacity = 32)
         {
-            EnsureCapacity(initialCapacity);
+            slots = new Slot[initialCapacity];
         }
 
         public void EnsureCapacity(int capacity)
         {
-            int prevLength;
-
             if (slots == null)
             {
                 slots = new Slot[capacity];
-                prevLength = 0;
+                return;
             }
-            else
+
+            var prevLength = slots.Length;
+            if (prevLength >= capacity) return;
+
+            var newLength = prevLength;
+            while (newLength < capacity)
             {
-                prevLength = slots.Length;
-                if (prevLength >= capacity) return;
-
-                var newLength = prevLength;
-                while (newLength < capacity)
-                {
-                    newLength *= 2;
-                }
-
-                Array.Resize(ref slots, newLength);
+                newLength *= 2;
             }
 
-            var span = slots.AsSpan(prevLength);
-
-            for (int i = 0; i < span.Length; i++)
-            {
-                var index = prevLength + i;
-                span[i] = new()
-                {
-                    Next = index == capacity - 1 ? freeSlot : index + 1,
-                    DenseIndex = -1,
-                    Version = 1
-                };
-            }
-
-            freeSlot = prevLength;
+            Array.Resize(ref slots, newLength);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void Grow()
         {
-            EnsureCapacity(slots.Length * 2);
+            Array.Resize(ref slots, slots.Length * 2);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public SparseIndex Alloc(int denseIndex)
         {
-            if (freeSlot == -1)
+            var free = freeSlot;
+            if (free >= 0)
+            {
+                ref var recycled = ref slots[free];
+                freeSlot = recycled.Next;
+                recycled.DenseIndex = denseIndex;
+                return new SparseIndex(free, recycled.Version);
+            }
+
+            var idx = nextUnused;
+            if ((uint)idx >= (uint)slots.Length)
             {
                 Grow();
             }
 
-            var slotIndex = freeSlot;
-
-            ref var slot = ref slots[slotIndex];
-            freeSlot = slot.Next;
-            slot.Next = -1;
+            nextUnused = idx + 1;
+            ref var slot = ref slots[idx];
             slot.DenseIndex = denseIndex;
-            var version = slot.Version;
-            if (version == 0)
-            {
-                slot.Version = version = 1;
-            }
-
-            return new SparseIndex(slotIndex, version);
+            slot.Version = 1;
+            return new SparseIndex(idx, 1);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Free(SparseIndex sparseIndex)
         {
-            ref var slot = ref slots[sparseIndex.Index];
-
+            var idx = sparseIndex.Index;
+            ref var slot = ref slots[idx];
             slot.Next = freeSlot;
-            slot.Version++;
-            freeSlot = sparseIndex.Index;
+            slot.DenseIndex = -1;
+            var nextVer = slot.Version + 1;
+            slot.Version = nextVer > 0 ? nextVer : 1;
+            freeSlot = idx;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -124,17 +110,12 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Reset()
         {
-            for (int i = 0; i < slots.Length; i++)
+            if (nextUnused > 0)
             {
-                slots[i] = new()
-                {
-                    Next = i == slots.Length - 1 ? -1 : i + 1,
-                    DenseIndex = -1,
-                    Version = 1
-                };
+                slots.AsSpan(0, nextUnused).Clear();
+                nextUnused = 0;
             }
-
-            freeSlot = 0;
+            freeSlot = -1;
         }
     }
 }

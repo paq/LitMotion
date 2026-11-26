@@ -1,5 +1,5 @@
+using System.Runtime.CompilerServices;
 using Unity.Collections;
-using Unity.Burst;
 using Unity.Mathematics;
 using Unity.Collections.LowLevel.Unsafe;
 
@@ -7,7 +7,6 @@ namespace LitMotion
 {
     internal static partial class FixedStringHelper
     {
-        [BurstCompile]
         public static int GetUtf8CharCount(ref FixedString32Bytes runes)
         {
             int length = 0;
@@ -28,25 +27,33 @@ namespace LitMotion
             return Unicode.BadRune;
         }
 
-        [BurstCompile]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString32Bytes start, ref FixedString32Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString32Bytes result)
+        {
+            result = default;
+            InterpolateInPlace(ref start, ref end, t, scrambleMode, richTextEnabled, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InterpolateInPlace(ref FixedString32Bytes start, ref FixedString32Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString32Bytes result)
         {
             if (richTextEnabled)
             {
                 RichTextParser.GetSymbols(ref start, Allocator.Temp, out var startTextSymbols, out var startTextUtf8Length);
                 RichTextParser.GetSymbols(ref end, Allocator.Temp, out var endTextSymbols, out var endTextUtf8Length);
 
-                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
 
                 startTextSymbols.Dispose();
                 endTextSymbols.Dispose();
             }
             else
             {
-                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         unsafe static void FillText(
             ref FixedString32Bytes start,
             ref FixedString32Bytes end,
@@ -54,7 +61,31 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString32Bytes result)
+            ref FixedString32Bytes result)
+        {
+            if (TryFillTextAscii(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                result.GetUnsafePtr(), FixedString32Bytes.UTF8MaxLengthInBytes, out var asciiLen))
+            {
+                result.Length = asciiLen;
+                return;
+            }
+
+            result.Clear();
+            FillTextUnicode(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        unsafe static void FillTextUnicode(
+            ref FixedString32Bytes start,
+            ref FixedString32Bytes end,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            ref FixedString64Bytes customScrambleChars,
+            ref FixedString32Bytes result)
         {
             var startTextUtf8Length = GetUtf8CharCount(ref start);
             var endTextUtf8Length = GetUtf8CharCount(ref end);
@@ -63,7 +94,6 @@ namespace LitMotion
 
             var enumeratorStart = start.GetEnumerator();
             var enumeratorEnd = end.GetEnumerator();
-            result = new();
             
             for (int i = 0; i < length; i++)
             {
@@ -98,7 +128,7 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString32Bytes result)
+            ref FixedString32Bytes result)
         {
             var length = math.max(startTextUtf8Length, endTextUtf8Length);
             var currentTextLength = (int)math.round(length * t);
@@ -106,7 +136,7 @@ namespace LitMotion
             var slicedText1 = SliceSymbols(ref endSymbols, 0, currentTextLength, out var length1);
             var slicedText2 = SliceSymbols(ref startSymbols, currentTextLength + 1, length - 1, out var length2);
 
-            result = new FixedString32Bytes();
+            result.Clear();
             result.Append(slicedText1);
             result.Append(slicedText2);
 
@@ -184,7 +214,7 @@ namespace LitMotion
             return text;
         }
 
-        [BurstCompile]
+
         public static int GetUtf8CharCount(ref FixedString64Bytes runes)
         {
             int length = 0;
@@ -205,25 +235,33 @@ namespace LitMotion
             return Unicode.BadRune;
         }
 
-        [BurstCompile]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString64Bytes start, ref FixedString64Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString64Bytes result)
+        {
+            result = default;
+            InterpolateInPlace(ref start, ref end, t, scrambleMode, richTextEnabled, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InterpolateInPlace(ref FixedString64Bytes start, ref FixedString64Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString64Bytes result)
         {
             if (richTextEnabled)
             {
                 RichTextParser.GetSymbols(ref start, Allocator.Temp, out var startTextSymbols, out var startTextUtf8Length);
                 RichTextParser.GetSymbols(ref end, Allocator.Temp, out var endTextSymbols, out var endTextUtf8Length);
 
-                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
 
                 startTextSymbols.Dispose();
                 endTextSymbols.Dispose();
             }
             else
             {
-                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         unsafe static void FillText(
             ref FixedString64Bytes start,
             ref FixedString64Bytes end,
@@ -231,7 +269,31 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString64Bytes result)
+            ref FixedString64Bytes result)
+        {
+            if (TryFillTextAscii(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                result.GetUnsafePtr(), FixedString64Bytes.UTF8MaxLengthInBytes, out var asciiLen))
+            {
+                result.Length = asciiLen;
+                return;
+            }
+
+            result.Clear();
+            FillTextUnicode(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        unsafe static void FillTextUnicode(
+            ref FixedString64Bytes start,
+            ref FixedString64Bytes end,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            ref FixedString64Bytes customScrambleChars,
+            ref FixedString64Bytes result)
         {
             var startTextUtf8Length = GetUtf8CharCount(ref start);
             var endTextUtf8Length = GetUtf8CharCount(ref end);
@@ -240,7 +302,6 @@ namespace LitMotion
 
             var enumeratorStart = start.GetEnumerator();
             var enumeratorEnd = end.GetEnumerator();
-            result = new();
             
             for (int i = 0; i < length; i++)
             {
@@ -275,7 +336,7 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString64Bytes result)
+            ref FixedString64Bytes result)
         {
             var length = math.max(startTextUtf8Length, endTextUtf8Length);
             var currentTextLength = (int)math.round(length * t);
@@ -283,7 +344,7 @@ namespace LitMotion
             var slicedText1 = SliceSymbols(ref endSymbols, 0, currentTextLength, out var length1);
             var slicedText2 = SliceSymbols(ref startSymbols, currentTextLength + 1, length - 1, out var length2);
 
-            result = new FixedString64Bytes();
+            result.Clear();
             result.Append(slicedText1);
             result.Append(slicedText2);
 
@@ -361,7 +422,7 @@ namespace LitMotion
             return text;
         }
 
-        [BurstCompile]
+
         public static int GetUtf8CharCount(ref FixedString128Bytes runes)
         {
             int length = 0;
@@ -382,25 +443,33 @@ namespace LitMotion
             return Unicode.BadRune;
         }
 
-        [BurstCompile]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString128Bytes start, ref FixedString128Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString128Bytes result)
+        {
+            result = default;
+            InterpolateInPlace(ref start, ref end, t, scrambleMode, richTextEnabled, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InterpolateInPlace(ref FixedString128Bytes start, ref FixedString128Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString128Bytes result)
         {
             if (richTextEnabled)
             {
                 RichTextParser.GetSymbols(ref start, Allocator.Temp, out var startTextSymbols, out var startTextUtf8Length);
                 RichTextParser.GetSymbols(ref end, Allocator.Temp, out var endTextSymbols, out var endTextUtf8Length);
 
-                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
 
                 startTextSymbols.Dispose();
                 endTextSymbols.Dispose();
             }
             else
             {
-                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         unsafe static void FillText(
             ref FixedString128Bytes start,
             ref FixedString128Bytes end,
@@ -408,7 +477,31 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString128Bytes result)
+            ref FixedString128Bytes result)
+        {
+            if (TryFillTextAscii(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                result.GetUnsafePtr(), FixedString128Bytes.UTF8MaxLengthInBytes, out var asciiLen))
+            {
+                result.Length = asciiLen;
+                return;
+            }
+
+            result.Clear();
+            FillTextUnicode(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        unsafe static void FillTextUnicode(
+            ref FixedString128Bytes start,
+            ref FixedString128Bytes end,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            ref FixedString64Bytes customScrambleChars,
+            ref FixedString128Bytes result)
         {
             var startTextUtf8Length = GetUtf8CharCount(ref start);
             var endTextUtf8Length = GetUtf8CharCount(ref end);
@@ -417,7 +510,6 @@ namespace LitMotion
 
             var enumeratorStart = start.GetEnumerator();
             var enumeratorEnd = end.GetEnumerator();
-            result = new();
             
             for (int i = 0; i < length; i++)
             {
@@ -452,7 +544,7 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString128Bytes result)
+            ref FixedString128Bytes result)
         {
             var length = math.max(startTextUtf8Length, endTextUtf8Length);
             var currentTextLength = (int)math.round(length * t);
@@ -460,7 +552,7 @@ namespace LitMotion
             var slicedText1 = SliceSymbols(ref endSymbols, 0, currentTextLength, out var length1);
             var slicedText2 = SliceSymbols(ref startSymbols, currentTextLength + 1, length - 1, out var length2);
 
-            result = new FixedString128Bytes();
+            result.Clear();
             result.Append(slicedText1);
             result.Append(slicedText2);
 
@@ -538,7 +630,7 @@ namespace LitMotion
             return text;
         }
 
-        [BurstCompile]
+
         public static int GetUtf8CharCount(ref FixedString512Bytes runes)
         {
             int length = 0;
@@ -559,25 +651,33 @@ namespace LitMotion
             return Unicode.BadRune;
         }
 
-        [BurstCompile]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString512Bytes start, ref FixedString512Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString512Bytes result)
+        {
+            result = default;
+            InterpolateInPlace(ref start, ref end, t, scrambleMode, richTextEnabled, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InterpolateInPlace(ref FixedString512Bytes start, ref FixedString512Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString512Bytes result)
         {
             if (richTextEnabled)
             {
                 RichTextParser.GetSymbols(ref start, Allocator.Temp, out var startTextSymbols, out var startTextUtf8Length);
                 RichTextParser.GetSymbols(ref end, Allocator.Temp, out var endTextSymbols, out var endTextUtf8Length);
 
-                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
 
                 startTextSymbols.Dispose();
                 endTextSymbols.Dispose();
             }
             else
             {
-                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         unsafe static void FillText(
             ref FixedString512Bytes start,
             ref FixedString512Bytes end,
@@ -585,7 +685,31 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString512Bytes result)
+            ref FixedString512Bytes result)
+        {
+            if (TryFillTextAscii(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                result.GetUnsafePtr(), FixedString512Bytes.UTF8MaxLengthInBytes, out var asciiLen))
+            {
+                result.Length = asciiLen;
+                return;
+            }
+
+            result.Clear();
+            FillTextUnicode(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        unsafe static void FillTextUnicode(
+            ref FixedString512Bytes start,
+            ref FixedString512Bytes end,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            ref FixedString64Bytes customScrambleChars,
+            ref FixedString512Bytes result)
         {
             var startTextUtf8Length = GetUtf8CharCount(ref start);
             var endTextUtf8Length = GetUtf8CharCount(ref end);
@@ -594,7 +718,6 @@ namespace LitMotion
 
             var enumeratorStart = start.GetEnumerator();
             var enumeratorEnd = end.GetEnumerator();
-            result = new();
             
             for (int i = 0; i < length; i++)
             {
@@ -629,7 +752,7 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString512Bytes result)
+            ref FixedString512Bytes result)
         {
             var length = math.max(startTextUtf8Length, endTextUtf8Length);
             var currentTextLength = (int)math.round(length * t);
@@ -637,7 +760,7 @@ namespace LitMotion
             var slicedText1 = SliceSymbols(ref endSymbols, 0, currentTextLength, out var length1);
             var slicedText2 = SliceSymbols(ref startSymbols, currentTextLength + 1, length - 1, out var length2);
 
-            result = new FixedString512Bytes();
+            result.Clear();
             result.Append(slicedText1);
             result.Append(slicedText2);
 
@@ -715,7 +838,7 @@ namespace LitMotion
             return text;
         }
 
-        [BurstCompile]
+
         public static int GetUtf8CharCount(ref FixedString4096Bytes runes)
         {
             int length = 0;
@@ -736,25 +859,33 @@ namespace LitMotion
             return Unicode.BadRune;
         }
 
-        [BurstCompile]
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString4096Bytes start, ref FixedString4096Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString4096Bytes result)
+        {
+            result = default;
+            InterpolateInPlace(ref start, ref end, t, scrambleMode, richTextEnabled, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void InterpolateInPlace(ref FixedString4096Bytes start, ref FixedString4096Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString4096Bytes result)
         {
             if (richTextEnabled)
             {
                 RichTextParser.GetSymbols(ref start, Allocator.Temp, out var startTextSymbols, out var startTextUtf8Length);
                 RichTextParser.GetSymbols(ref end, Allocator.Temp, out var endTextSymbols, out var endTextUtf8Length);
 
-                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillRichText(ref startTextSymbols, ref endTextSymbols, startTextUtf8Length, endTextUtf8Length, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
 
                 startTextSymbols.Dispose();
                 endTextSymbols.Dispose();
             }
             else
             {
-                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, out result);
+                FillText(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
             }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         unsafe static void FillText(
             ref FixedString4096Bytes start,
             ref FixedString4096Bytes end,
@@ -762,7 +893,31 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString4096Bytes result)
+            ref FixedString4096Bytes result)
+        {
+            if (TryFillTextAscii(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                result.GetUnsafePtr(), FixedString4096Bytes.UTF8MaxLengthInBytes, out var asciiLen))
+            {
+                result.Length = asciiLen;
+                return;
+            }
+
+            result.Clear();
+            FillTextUnicode(ref start, ref end, t, scrambleMode, ref randomState, ref customScrambleChars, ref result);
+        }
+
+        unsafe static void FillTextUnicode(
+            ref FixedString4096Bytes start,
+            ref FixedString4096Bytes end,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            ref FixedString64Bytes customScrambleChars,
+            ref FixedString4096Bytes result)
         {
             var startTextUtf8Length = GetUtf8CharCount(ref start);
             var endTextUtf8Length = GetUtf8CharCount(ref end);
@@ -771,7 +926,6 @@ namespace LitMotion
 
             var enumeratorStart = start.GetEnumerator();
             var enumeratorEnd = end.GetEnumerator();
-            result = new();
             
             for (int i = 0; i < length; i++)
             {
@@ -806,7 +960,7 @@ namespace LitMotion
             ScrambleMode scrambleMode,
             ref Random randomState,
             ref FixedString64Bytes customScrambleChars,
-            out FixedString4096Bytes result)
+            ref FixedString4096Bytes result)
         {
             var length = math.max(startTextUtf8Length, endTextUtf8Length);
             var currentTextLength = (int)math.round(length * t);
@@ -814,7 +968,7 @@ namespace LitMotion
             var slicedText1 = SliceSymbols(ref endSymbols, 0, currentTextLength, out var length1);
             var slicedText2 = SliceSymbols(ref startSymbols, currentTextLength + 1, length - 1, out var length2);
 
-            result = new FixedString4096Bytes();
+            result.Clear();
             result.Append(slicedText1);
             result.Append(slicedText2);
 

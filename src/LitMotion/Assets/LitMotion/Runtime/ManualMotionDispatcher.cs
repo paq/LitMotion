@@ -46,8 +46,8 @@ namespace LitMotion
         public IMotionScheduler Scheduler => scheduler;
 
         readonly ManualMotionDispatcherScheduler scheduler;
-        readonly Dictionary<Type, IUpdateRunner> runners = new();
-        FastListCore<IUpdateRunner> runnerList;
+        readonly Dictionary<Type, UpdateRunnerBase> runners = new();
+        FastListCore<UpdateRunnerBase> runnerList;
 
         public ManualMotionDispatcher()
         {
@@ -110,22 +110,10 @@ namespace LitMotion
             var count = runnerList.Length;
             if (count == 0) return;
 
-            UpdateRunners(runnerList.AsArray(), count, newTime);
-        }
-
-        static void UpdateRunners(IUpdateRunner[] runners, int count, double newTime)
-        {
-            NativeList<int> completedIndices = default;
-            try
+            var arr = runnerList.AsArray();
+            for (int i = 0; i < count; i++)
             {
-                for (int i = 0; i < count; i++)
-                {
-                    runners[i].Update(newTime, newTime, newTime, ref completedIndices);
-                }
-            }
-            finally
-            {
-                if (completedIndices.IsCreated) completedIndices.Dispose();
+                arr[i].Update(newTime, newTime, newTime);
             }
         }
 
@@ -158,7 +146,7 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        IUpdateRunner CreateRunner<TValue, TOptions, TAdapter>(Type key)
+        UpdateRunnerBase CreateRunner<TValue, TOptions, TAdapter>(Type key)
             where TValue : unmanaged
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>

@@ -192,7 +192,7 @@ namespace LitMotion.Editor
                         GenericField("Ease", parameters.Ease);
                         if (parameters.Ease is Ease.CustomAnimationCurve)
                         {
-                            GenericField("Custom Ease Curve", parameters.AnimationCurve);
+                            GenericField("Custom Ease Curve", debugInfo.AnimationCurve);
                         }
 
                         EditorGUILayout.Space(4);

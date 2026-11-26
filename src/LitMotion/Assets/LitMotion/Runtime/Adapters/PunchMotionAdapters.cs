@@ -13,6 +13,7 @@ namespace LitMotion.Adapters
 
     public readonly struct FloatPunchMotionAdapter : IMotionAdapter<float, PunchOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public float Evaluate(ref float startValue, ref float endValue, ref PunchOptions options, in MotionEvaluationContext context)
         {
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var result);
@@ -22,19 +23,21 @@ namespace LitMotion.Adapters
 
     public readonly struct Vector2PunchMotionAdapter : IMotionAdapter<Vector2, PunchOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public Vector2 Evaluate(ref Vector2 startValue, ref Vector2 endValue, ref PunchOptions options, in MotionEvaluationContext context)
         {
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var result);
-            return startValue + result;
+            return new Vector2(startValue.x + result.x, startValue.y + result.y);
         }
     }
 
     public readonly struct Vector3PunchMotionAdapter : IMotionAdapter<Vector3, PunchOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public Vector3 Evaluate(ref Vector3 startValue, ref Vector3 endValue, ref PunchOptions options, in MotionEvaluationContext context)
         {
             VibrationHelper.EvaluateStrength(endValue, options.Frequency, options.DampingRatio, context.Progress, out var result);
-            return startValue + result;
+            return new Vector3(startValue.x + result.x, startValue.y + result.y, startValue.z + result.z);
         }
     }
 }

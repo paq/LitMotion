@@ -53,7 +53,7 @@ namespace LitMotion
         public void Append(MotionHandle handle)
         {
             MotionManager.AddToSequence(handle, out var motionDuration);
-            AddItem(new MotionSequenceItem(tail, handle));
+            AddItem(new MotionSequenceItem(tail, tail + motionDuration, handle));
             AppendInterval(motionDuration);
         }
 
@@ -67,8 +67,9 @@ namespace LitMotion
         public void Insert(double position, MotionHandle handle)
         {
             MotionManager.AddToSequence(handle, out var motionDuration);
-            AddItem(new MotionSequenceItem(position, handle));
-            duration = Math.Max(duration, position + motionDuration);
+            var endPos = position + motionDuration;
+            AddItem(new MotionSequenceItem(position, endPos, handle));
+            duration = Math.Max(duration, endPos);
         }
 
         public void Join(MotionHandle handle)

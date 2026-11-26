@@ -14,9 +14,50 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Unity.Collections.LowLevel.Unsafe;
+#if UNITY_7000_0_OR_NEWER
+using Unity.Scripting.LifecycleManagement;
+#endif
 
 namespace LitMotion
 {
+#if UNITY_7000_0_OR_NEWER
+    [NoAutoStaticsCleanup]
+#endif
+    internal static class FastCallbackSentinels
+    {
+        public static readonly object NoState = new();
+        public static readonly object MultiState = new();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe struct FastCallbackData
+    {
+        public object Action;
+        public object State;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public readonly void Invoke<TValue>(object action, in TValue value, ManagedMotionData[] coldArray, int index)
+            where TValue : unmanaged
+        {
+            var state = State;
+            if (state != FastCallbackSentinels.NoState)
+            {
+                if (state != FastCallbackSentinels.MultiState)
+                {
+                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
+                }
+                else
+                {
+                    coldArray[index].InvokeMultiState(action, in value);
+                }
+            }
+            else
+            {
+                UnsafeUtility.As<object, Action<TValue>>(ref action)(value);
+            }
+        }
+    }
+
     /// <summary>
     /// A structure that holds motion managed data.
     /// </summary>
@@ -57,20 +98,21 @@ namespace LitMotion
             {
                 UnsafeUtility.As<object, Action<TValue>>(ref action)(value);
             }
-            else if (stateCount == 2)
-            {
-                UnsafeUtility.As<object, Action<TValue, object, object>>(ref action)(value, State0, State1);
-            }
             else
             {
-                InvokeUpdateActionState3(action, in value);
+                InvokeMultiState(action, in value);
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        readonly void InvokeUpdateActionState3<TValue>(object action, in TValue value) where TValue : unmanaged
+        internal readonly void InvokeMultiState<TValue>(object action, in TValue value) where TValue : unmanaged
         {
-            if (StateCount == 3)
+            var stateCount = StateCount;
+            if (stateCount == 2)
+            {
+                UnsafeUtility.As<object, Action<TValue, object, object>>(ref action)(value, State0, State1);
+            }
+            else if (stateCount == 3)
             {
                 UnsafeUtility.As<object, Action<TValue, object, object, object>>(ref action)(value, State0, State1, State2);
             }

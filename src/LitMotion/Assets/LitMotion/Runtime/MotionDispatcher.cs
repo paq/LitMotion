@@ -129,19 +129,19 @@ namespace LitMotion
             }
         }
 
-        static FastListCore<IUpdateRunner> initializationRunners;
-        static FastListCore<IUpdateRunner> earlyUpdateRunners;
-        static FastListCore<IUpdateRunner> fixedUpdateRunners;
-        static FastListCore<IUpdateRunner> preUpdateRunners;
-        static FastListCore<IUpdateRunner> updateRunners;
-        static FastListCore<IUpdateRunner> preLateUpdateRunners;
-        static FastListCore<IUpdateRunner> postLateUpdateRunners;
-        static FastListCore<IUpdateRunner> timeUpdateRunners;
+        static FastListCore<UpdateRunnerBase> initializationRunners;
+        static FastListCore<UpdateRunnerBase> earlyUpdateRunners;
+        static FastListCore<UpdateRunnerBase> fixedUpdateRunners;
+        static FastListCore<UpdateRunnerBase> preUpdateRunners;
+        static FastListCore<UpdateRunnerBase> updateRunners;
+        static FastListCore<UpdateRunnerBase> preLateUpdateRunners;
+        static FastListCore<UpdateRunnerBase> postLateUpdateRunners;
+        static FastListCore<UpdateRunnerBase> timeUpdateRunners;
 
-        internal static FastListCore<IUpdateRunner> EmptyList = FastListCore<IUpdateRunner>.Empty;
+        internal static FastListCore<UpdateRunnerBase> EmptyList = FastListCore<UpdateRunnerBase>.Empty;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static ref FastListCore<IUpdateRunner> GetRunnerList(PlayerLoopTiming playerLoopTiming)
+        static ref FastListCore<UpdateRunnerBase> GetRunnerList(PlayerLoopTiming playerLoopTiming)
         {
             // FastListCore<T> must be passed as ref
             switch (playerLoopTiming)
@@ -288,34 +288,23 @@ namespace LitMotion
 #if UNITY_EDITOR
             if (!EditorApplication.isPlaying) return;
 #endif
-            var span = GetRunnerList(playerLoopTiming).AsSpan();
-            if (span.Length == 0) return;
+            ref var runnerList = ref GetRunnerList(playerLoopTiming);
+            var count = runnerList.Length;
+            if (count == 0) return;
 
-            UpdateRunners(playerLoopTiming, span);
-        }
-
-        static void UpdateRunners(PlayerLoopTiming playerLoopTiming, Span<IUpdateRunner> span)
-        {
-            NativeList<int> completedIndices = default;
-            try
+            var runners = runnerList.AsArray();
+            var realtime = Time.realtimeSinceStartupAsDouble;
+            if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
             {
-                var realtime = Time.realtimeSinceStartupAsDouble;
-                if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
-                {
-                    var time = Time.fixedTimeAsDouble;
-                    var unscaledTime = Time.fixedUnscaledTimeAsDouble;
-                    for (int i = 0; i < span.Length; i++) span[i].Update(time, unscaledTime, realtime, ref completedIndices);
-                }
-                else
-                {
-                    var time = Time.timeAsDouble;
-                    var unscaledTime = Time.unscaledTimeAsDouble;
-                    for (int i = 0; i < span.Length; i++) span[i].Update(time, unscaledTime, realtime, ref completedIndices);
-                }
+                var time = Time.fixedTimeAsDouble;
+                var unscaledTime = Time.fixedUnscaledTimeAsDouble;
+                for (int i = 0; i < count; i++) runners[i].Update(time, unscaledTime, realtime);
             }
-            finally
+            else
             {
-                if (completedIndices.IsCreated) completedIndices.Dispose();
+                var time = Time.timeAsDouble;
+                var unscaledTime = Time.unscaledTimeAsDouble;
+                for (int i = 0; i < count; i++) runners[i].Update(time, unscaledTime, realtime);
             }
         }
     }
@@ -358,7 +347,7 @@ namespace LitMotion
             }
         }
 
-        static FastListCore<IUpdateRunner> updateRunners;
+        static FastListCore<UpdateRunnerBase> updateRunners;
 
         public static MotionHandle Schedule<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder)
             where TValue : unmanaged
@@ -386,27 +375,15 @@ namespace LitMotion
 
         static void Update()
         {
-            var span = updateRunners.AsSpan();
-            if (span.Length == 0) return;
+            var count = updateRunners.Length;
+            if (count == 0) return;
 
-            UpdateRunners(span);
-        }
-
-        static void UpdateRunners(Span<IUpdateRunner> span)
-        {
-            NativeList<int> completedIndices = default;
-            try
+            var runners = updateRunners.AsArray();
+            var editorTime = EditorApplication.timeSinceStartup;
+            var realtime = Time.realtimeSinceStartupAsDouble;
+            for (int i = 0; i < count; i++)
             {
-                var editorTime = EditorApplication.timeSinceStartup;
-                var realtime = Time.realtimeSinceStartupAsDouble;
-                for (int i = 0; i < span.Length; i++)
-                {
-                    span[i].Update(editorTime, editorTime, realtime, ref completedIndices);
-                }
-            }
-            finally
-            {
-                if (completedIndices.IsCreated) completedIndices.Dispose();
+                runners[i].Update(editorTime, editorTime, realtime);
             }
         }
     }

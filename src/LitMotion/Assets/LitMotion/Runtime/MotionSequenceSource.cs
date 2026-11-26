@@ -1,5 +1,6 @@
 using System;
 using System.Buffers;
+using System.Runtime.CompilerServices;
 using LitMotion.Collections;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
@@ -9,13 +10,15 @@ namespace LitMotion
 {
     internal struct MotionSequenceItem : IComparable<MotionSequenceItem>
     {
-        public MotionSequenceItem(double position, MotionHandle handle)
+        public MotionSequenceItem(double position, double endPosition, MotionHandle handle)
         {
             Position = position;
+            EndPosition = endPosition;
             Handle = handle;
         }
 
         public double Position;
+        public double EndPosition;
         public MotionHandle Handle;
 
         public int CompareTo(MotionSequenceItem other)
@@ -48,6 +51,8 @@ namespace LitMotion
             source.itemCount = default;
             source.duration = default;
             source.time = default;
+            source.firstActiveIndex = default;
+            source.isInitialized = default;
 
             pool.TryPush(source);
         }
@@ -59,6 +64,8 @@ namespace LitMotion
             this.itemBuffer = itemBuffer;
             this.duration = duration;
             this.time = 0;
+            this.firstActiveIndex = 0;
+            this.isInitialized = false;
 
             if (itemBuffer != null && itemCount > 1 && !IsSorted(itemBuffer, itemCount))
             {
@@ -88,6 +95,8 @@ namespace LitMotion
         MotionHandle handle;
         MotionSequenceItem[] itemBuffer;
         int itemCount;
+        int firstActiveIndex;
+        bool isInitialized;
         double duration;
         double time;
 
@@ -103,26 +112,64 @@ namespace LitMotion
             get => time;
             set
             {
-                time = value;
-
-                var buffer = itemBuffer;
-                var count = itemCount;
-                if (buffer == null || count == 0) return;
-
-                var index = count - 1;
-                while (index >= 0)
+                var prevTime = time;
+                if (isInitialized && value >= prevTime)
                 {
-                    ref var item = ref buffer[index];
-                    if (item.Position < value) break;
-                    MotionManager.SetTime(item.Handle, value - item.Position, false);
-                    index--;
+                    if (value == prevTime) return;
+                    time = value;
+
+                    var buffer = itemBuffer;
+                    var count = itemCount;
+                    if (buffer == null || count == 0) return;
+
+                    var startIdx = firstActiveIndex;
+                    for (int i = startIdx; i < count; i++)
+                    {
+                        ref var item = ref buffer[i];
+                        if (item.Position > value) break;
+
+                        if (item.EndPosition >= prevTime)
+                        {
+                            MotionManager.SetTime(item.Handle, value - item.Position, false);
+                        }
+                        else if (i == startIdx)
+                        {
+                            startIdx++;
+                        }
+                    }
+
+                    firstActiveIndex = startIdx;
+                    return;
                 }
 
-                for (int i = 0; i <= index; i++)
-                {
-                    ref var item = ref buffer[i];
-                    MotionManager.SetTime(item.Handle, value - item.Position, false);
-                }
+                SetTimeFull(value);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void SetTimeFull(double value)
+        {
+            time = value;
+            isInitialized = true;
+            firstActiveIndex = 0;
+
+            var buffer = itemBuffer;
+            var count = itemCount;
+            if (buffer == null || count == 0) return;
+
+            var index = count - 1;
+            while (index >= 0)
+            {
+                ref var item = ref buffer[index];
+                if (item.Position < value) break;
+                MotionManager.SetTime(item.Handle, value - item.Position, false);
+                index--;
+            }
+
+            for (int i = 0; i <= index; i++)
+            {
+                ref var item = ref buffer[i];
+                MotionManager.SetTime(item.Handle, value - item.Position, false);
             }
         }
 

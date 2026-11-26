@@ -12,6 +12,7 @@ namespace LitMotion.Adapters
 {
     public readonly struct FloatMotionAdapter : IMotionAdapter<float, NoOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public float Evaluate(ref float startValue, ref float endValue, ref NoOptions options, in MotionEvaluationContext context)
         {
             return math.lerp(startValue, endValue, context.Progress);
@@ -20,6 +21,7 @@ namespace LitMotion.Adapters
 
     public readonly struct DoubleMotionAdapter : IMotionAdapter<double, NoOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public double Evaluate(ref double startValue, ref double endValue, ref NoOptions options, in MotionEvaluationContext context)
         {
             return math.lerp(startValue, endValue, context.Progress);
@@ -28,6 +30,7 @@ namespace LitMotion.Adapters
 
     public readonly struct IntMotionAdapter : IMotionAdapter<int, IntegerOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public int Evaluate(ref int startValue, ref int endValue, ref IntegerOptions options, in MotionEvaluationContext context)
         {
             var value = math.lerp(startValue, endValue, context.Progress);
@@ -44,6 +47,7 @@ namespace LitMotion.Adapters
     }
     public readonly struct LongMotionAdapter : IMotionAdapter<long, IntegerOptions>
     {
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining)]
         public long Evaluate(ref long startValue, ref long endValue, ref IntegerOptions options, in MotionEvaluationContext context)
         {
             var value = math.lerp((double)startValue, endValue, context.Progress);
