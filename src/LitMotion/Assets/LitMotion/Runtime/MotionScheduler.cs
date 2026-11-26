@@ -5,6 +5,14 @@ using Unity.Scripting.LifecycleManagement;
 
 namespace LitMotion
 {
+#if UNITY_7000_0_OR_NEWER
+    [NoAutoStaticsCleanup]
+#endif
+    internal static class MotionSchedulerFastState
+    {
+        internal static bool HasCustomDefault;
+    }
+
     /// <summary>
     /// Schedulers available in Runtime.
     /// </summary>
@@ -13,15 +21,25 @@ namespace LitMotion
 #endif
     public static class MotionScheduler
     {
+        static IMotionScheduler defaultScheduler;
+
         static MotionScheduler()
         {
-            DefaultScheduler = Update;
+            defaultScheduler = Update;
         }
 
         /// <summary>
         /// Default scheduler used if not specified
         /// </summary>
-        public static IMotionScheduler DefaultScheduler { get; set; }
+        public static IMotionScheduler DefaultScheduler
+        {
+            get => defaultScheduler;
+            set
+            {
+                defaultScheduler = value;
+                MotionSchedulerFastState.HasCustomDefault = value != Update;
+            }
+        }
 
         /// <summary>
         /// Scheduler that updates motion at Initialization.

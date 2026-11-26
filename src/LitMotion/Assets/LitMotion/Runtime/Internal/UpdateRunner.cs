@@ -457,7 +457,7 @@ namespace LitMotion
         const int StackAllocCompletedLimit = 512;
         const int MaxPipelineSlices = 8;
 
-        static short ResolveAdapterKind()
+        internal static short ResolveAdapterKind()
         {
             var t = typeof(TAdapter);
             if (t == typeof(FloatMotionAdapter)) return 1;
@@ -1125,52 +1125,53 @@ namespace LitMotion
 
             try
             {
-                if (typeof(TValue) == typeof(Vector3))
+                byte vk = s.valueKind;
+                if (vk != 0)
                 {
-                    var posDel = (object)KnownTransformDelegates.Position;
-                    var localPosDel = (object)KnownTransformDelegates.LocalPosition;
-                    var scaleDel = (object)KnownTransformDelegates.LocalScale;
-                    var v3Ptr = (Vector3*)outputPtr;
-
-                    for (; idx < endIdx; idx++)
+                    if (vk == 1)
                     {
-                        ref var cb = ref fastCallbacks[idx];
-                        var action = cb.Action;
-                        if (action != null)
-                        {
-                            var state = cb.State;
-                            if (action == posDel)
-                            {
-                                UnsafeUtility.As<object, Transform>(ref state).position = v3Ptr[idx];
-                            }
-                            else if (action == localPosDel)
-                            {
-                                UnsafeUtility.As<object, Transform>(ref state).localPosition = v3Ptr[idx];
-                            }
-                            else if (action == scaleDel)
-                            {
-                                UnsafeUtility.As<object, Transform>(ref state).localScale = v3Ptr[idx];
-                            }
-                            else
-                            {
-                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
-                            }
+                        var posDel = s.knownDel0;
+                        var localPosDel = s.knownDel1;
+                        var scaleDel = s.knownDel2;
+                        var v3Ptr = (Vector3*)outputPtr;
 
-                            if (s.stateVersion != expectedVersion)
+                        for (; idx < endIdx; idx++)
+                        {
+                            ref var cb = ref fastCallbacks[idx];
+                            var action = cb.Action;
+                            if (action != null)
                             {
-                                s.EnsurePipelineCompleted();
-                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
-                                return false;
+                                var state = cb.State;
+                                if (action == posDel)
+                                {
+                                    UnsafeUtility.As<object, Transform>(ref state).position = v3Ptr[idx];
+                                }
+                                else if (action == localPosDel)
+                                {
+                                    UnsafeUtility.As<object, Transform>(ref state).localPosition = v3Ptr[idx];
+                                }
+                                else if (action == scaleDel)
+                                {
+                                    UnsafeUtility.As<object, Transform>(ref state).localScale = v3Ptr[idx];
+                                }
+                                else
+                                {
+                                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
+                                }
+
+                                if (s.stateVersion != expectedVersion)
+                                {
+                                    s.EnsurePipelineCompleted();
+                                    InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                                    return false;
+                                }
                             }
                         }
+                        return true;
                     }
-                    return true;
-                }
 
-                if (typeof(TValue) == typeof(Quaternion))
-                {
-                    var rotDel = (object)KnownTransformDelegates.Rotation;
-                    var localRotDel = (object)KnownTransformDelegates.LocalRotation;
+                    var rotDel = s.knownDel0;
+                    var localRotDel = s.knownDel1;
                     var qPtr = (Quaternion*)outputPtr;
 
                     for (; idx < endIdx; idx++)
@@ -1434,7 +1435,7 @@ namespace LitMotion
                     if (action != null)
                     {
                         lastIndex = i;
-                        cb.Invoke(action, in outputPtr[i], s.managedDataArray, i);
+                        cb.Invoke(action, in outputPtr[i], s.managedDataArray, i, s);
                     }
 
                     if (s.hasColdManaged && s.managedDataArray != null)
@@ -1474,7 +1475,7 @@ namespace LitMotion
                 if (action != null)
                 {
                     lastIndex = index;
-                    cb.Invoke(action, in value, s.managedDataArray, index);
+                    cb.Invoke(action, in value, s.managedDataArray, index, s);
                 }
             }
 

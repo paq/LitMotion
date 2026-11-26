@@ -39,6 +39,7 @@ namespace LitMotion
             public static MotionStorage<TValue, TOptions, TAdapter> fixedUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> preUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> update;
+            public static MotionStorage<TValue, TOptions, TAdapter> updateReady;
             public static MotionStorage<TValue, TOptions, TAdapter> preLateUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> postLateUpdate;
             public static MotionStorage<TValue, TOptions, TAdapter> timeUpdate;
@@ -143,7 +144,7 @@ namespace LitMotion
         static FastListCore<UpdateRunnerBase> postLateUpdateRunners;
         static FastListCore<UpdateRunnerBase> timeUpdateRunners;
 
-        internal static FastListCore<UpdateRunnerBase> EmptyList = FastListCore<UpdateRunnerBase>.Empty;
+        internal static FastListCore<UpdateRunnerBase> EmptyList;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static ref FastListCore<UpdateRunnerBase> GetRunnerList(PlayerLoopTiming playerLoopTiming)
@@ -175,11 +176,20 @@ namespace LitMotion
 #if UNITY_7000_0_OR_NEWER
         [NoAutoStaticsCleanup] // Keeps a user-registered handler across Play mode transitions.
 #endif
-        static Action<Exception> unhandledException = DefaultUnhandledExceptionHandler;
+        static Action<Exception> unhandledException;
+#if UNITY_7000_0_OR_NEWER
+        [NoAutoStaticsCleanup]
+#endif
+        static bool unhandledExceptionSet;
 #if UNITY_7000_0_OR_NEWER
         [NoAutoStaticsCleanup] // Immutable lookup table.
 #endif
-        static readonly PlayerLoopTiming[] playerLoopTimings = (PlayerLoopTiming[])Enum.GetValues(typeof(PlayerLoopTiming));
+        static PlayerLoopTiming[] playerLoopTimings;
+
+        static PlayerLoopTiming[] GetPlayerLoopTimings()
+        {
+            return playerLoopTimings ??= (PlayerLoopTiming[])Enum.GetValues(typeof(PlayerLoopTiming));
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         static void Init()
@@ -193,6 +203,7 @@ namespace LitMotion
         public static void RegisterUnhandledExceptionHandler(Action<Exception> unhandledExceptionHandler)
         {
             unhandledException = unhandledExceptionHandler;
+            unhandledExceptionSet = true;
         }
 
         /// <summary>
@@ -200,7 +211,7 @@ namespace LitMotion
         /// </summary>
         public static Action<Exception> GetUnhandledExceptionHandler()
         {
-            return unhandledException;
+            return unhandledExceptionSet ? unhandledException : DefaultUnhandledExceptionHandler;
         }
 
         static void DefaultUnhandledExceptionHandler(Exception exception)
@@ -213,7 +224,7 @@ namespace LitMotion
         /// </summary>
         public static void Clear()
         {
-            foreach (var playerLoopTiming in playerLoopTimings)
+            foreach (var playerLoopTiming in GetPlayerLoopTimings())
             {
                 // Sync with the current time so the next Update does not see the whole elapsed time as one delta.
                 var isFixed = playerLoopTiming == PlayerLoopTiming.FixedUpdate;
@@ -236,7 +247,7 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            foreach (var playerLoopTiming in playerLoopTimings)
+            foreach (var playerLoopTiming in GetPlayerLoopTimings())
             {
                 StorageCache<TValue, TOptions, TAdapter>.GetOrCreate(playerLoopTiming).EnsureCapacity(capacity);
             }
@@ -251,12 +262,18 @@ namespace LitMotion
             where TOptions : unmanaged, IMotionOptions
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
-            var storage = StorageCache<TValue, TOptions, TAdapter>.update;
-            if (storage == null || RunnerCache<TValue, TOptions, TAdapter>.update == null)
-            {
-                storage = EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
-            }
+            var storage = StorageCache<TValue, TOptions, TAdapter>.updateReady ?? EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
             return storage.Create(ref builder);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static MotionHandle ScheduleUpdateBind1<TValue, TOptions, TAdapter>(ref MotionBuilder<TValue, TOptions, TAdapter> builder, object state, object action)
+            where TValue : unmanaged
+            where TOptions : unmanaged, IMotionOptions
+            where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
+        {
+            var storage = StorageCache<TValue, TOptions, TAdapter>.updateReady ?? EnsureUpdateStorageAndRunner<TValue, TOptions, TAdapter>();
+            return storage.CreateBind1(ref builder, state, action);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -270,6 +287,7 @@ namespace LitMotion
             {
                 RunnerCache<TValue, TOptions, TAdapter>.CreateRunner(PlayerLoopTiming.Update, ref RunnerCache<TValue, TOptions, TAdapter>.update, storage);
             }
+            StorageCache<TValue, TOptions, TAdapter>.updateReady = storage;
             return storage;
         }
 

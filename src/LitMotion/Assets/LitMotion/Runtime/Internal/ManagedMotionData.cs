@@ -52,7 +52,7 @@ namespace LitMotion
         public object State;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public readonly void Invoke<TValue>(object action, in TValue value, ManagedMotionData[] coldArray, int index)
+        public readonly void Invoke<TValue>(object action, in TValue value, ManagedMotionData[] coldArray, int index, MotionStorageBase storage)
             where TValue : unmanaged
         {
             var state = State;
@@ -60,49 +60,7 @@ namespace LitMotion
             {
                 if (state != FastCallbackSentinels.MultiState)
                 {
-                    if (typeof(TValue) == typeof(Vector3))
-                    {
-                        Vector3 v3;
-                        fixed (TValue* pVal = &value)
-                        {
-                            v3 = *(Vector3*)pVal;
-                        }
-                        if ((object)action == (object)KnownTransformDelegates.Position)
-                        {
-                            UnsafeUtility.As<object, Transform>(ref state).position = v3;
-                            return;
-                        }
-                        if ((object)action == (object)KnownTransformDelegates.LocalPosition)
-                        {
-                            UnsafeUtility.As<object, Transform>(ref state).localPosition = v3;
-                            return;
-                        }
-                        if ((object)action == (object)KnownTransformDelegates.LocalScale)
-                        {
-                            UnsafeUtility.As<object, Transform>(ref state).localScale = v3;
-                            return;
-                        }
-                    }
-                    else if (typeof(TValue) == typeof(Quaternion))
-                    {
-                        Quaternion q;
-                        fixed (TValue* pVal = &value)
-                        {
-                            q = *(Quaternion*)pVal;
-                        }
-                        if ((object)action == (object)KnownTransformDelegates.Rotation)
-                        {
-                            UnsafeUtility.As<object, Transform>(ref state).rotation = q;
-                            return;
-                        }
-                        if ((object)action == (object)KnownTransformDelegates.LocalRotation)
-                        {
-                            UnsafeUtility.As<object, Transform>(ref state).localRotation = q;
-                            return;
-                        }
-                    }
-
-                    UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
+                    InvokeSingleState(action, state, in value, storage);
                 }
                 else
                 {
@@ -113,6 +71,59 @@ namespace LitMotion
             {
                 UnsafeUtility.As<object, Action<TValue>>(ref action)(value);
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void InvokeSingleState<TValue>(object action, object state, in TValue value, MotionStorageBase storage)
+            where TValue : unmanaged
+        {
+            byte vk = storage.valueKind;
+            if (vk != 0)
+            {
+                if (vk == 1)
+                {
+                    Vector3 v3;
+                    fixed (TValue* pVal = &value)
+                    {
+                        v3 = *(Vector3*)pVal;
+                    }
+                    if (action == storage.knownDel0)
+                    {
+                        UnsafeUtility.As<object, Transform>(ref state).position = v3;
+                        return;
+                    }
+                    if (action == storage.knownDel1)
+                    {
+                        UnsafeUtility.As<object, Transform>(ref state).localPosition = v3;
+                        return;
+                    }
+                    if (action == storage.knownDel2)
+                    {
+                        UnsafeUtility.As<object, Transform>(ref state).localScale = v3;
+                        return;
+                    }
+                }
+                else
+                {
+                    Quaternion q;
+                    fixed (TValue* pVal = &value)
+                    {
+                        q = *(Quaternion*)pVal;
+                    }
+                    if (action == storage.knownDel0)
+                    {
+                        UnsafeUtility.As<object, Transform>(ref state).rotation = q;
+                        return;
+                    }
+                    if (action == storage.knownDel1)
+                    {
+                        UnsafeUtility.As<object, Transform>(ref state).localRotation = q;
+                        return;
+                    }
+                }
+            }
+
+            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
         }
     }
 

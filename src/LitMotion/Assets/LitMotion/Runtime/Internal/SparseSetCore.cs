@@ -105,6 +105,28 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void FreeBatch(SparseIndex[] lookup, int count)
+        {
+            var arr = slots;
+            int free = freeSlot;
+            for (int i = 0; i < count; i++)
+            {
+                var si = lookup[i];
+                if (si.Version != 0)
+                {
+                    int idx = si.Index;
+                    ref var slot = ref arr[idx];
+                    slot.Next = free;
+                    slot.DenseIndex = -1;
+                    int nextVer = slot.Version + 1;
+                    slot.Version = nextVer > 0 ? nextVer : 1;
+                    free = idx;
+                }
+            }
+            freeSlot = free;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ref Slot GetSlotRefUnchecked(int index)
         {
             return ref slots[index];

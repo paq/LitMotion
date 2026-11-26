@@ -18,14 +18,14 @@ namespace LitMotion
 #if UNITY_7000_0_OR_NEWER
         [NoAutoStaticsCleanup] // Editor preference; keep the user's debugger setting across Play mode.
 #endif
-        public static bool Enabled = false;
+        public static bool Enabled;
 #if UNITY_7000_0_OR_NEWER
         [NoAutoStaticsCleanup] // Editor preference; keep the user's debugger setting across Play mode.
 #endif
-        public static bool EnableStackTrace = false;
+        public static bool EnableStackTrace;
 
-        public static IReadOnlyList<TrackingState> Items => trackings;
-        static readonly List<TrackingState> trackings = new(16);
+        public static IReadOnlyList<TrackingState> Items => trackings ??= new(16);
+        static List<TrackingState> trackings;
 
         public static void AddTracking(MotionHandle motionHandle, IMotionScheduler scheduler, int skipFrames = 3)
         {
@@ -45,12 +45,12 @@ namespace LitMotion
             state.OriginalOnCancelCallback = managedData.OnCancelAction;
             managedData.OnCancelAction = state.OnCancelDelegate;
 
-            trackings.Add(state);
+            (trackings ??= new(16)).Add(state);
         }
 
         public static void Clear()
         {
-            trackings.Clear();
+            trackings?.Clear();
         }
 
 #if UNITY_7000_0_OR_NEWER
@@ -120,7 +120,7 @@ namespace LitMotion
 
             void Release()
             {
-                trackings.Remove(this);
+                trackings?.Remove(this);
                 ValueType = default;
                 OptionsType = default;
                 AdapterType = default;
