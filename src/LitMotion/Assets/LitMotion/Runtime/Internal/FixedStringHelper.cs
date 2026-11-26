@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Unity.Collections.LowLevel.Unsafe;
 using Unity.Mathematics;
 
 namespace LitMotion
@@ -59,7 +60,34 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        internal static bool TryFillTextAscii(
+        static void CopyBytesFast(byte* dst, byte* src, int len)
+        {
+            int i = 0;
+            while (i + 16 <= len)
+            {
+                *(ulong*)(dst + i) = *(ulong*)(src + i);
+                *(ulong*)(dst + i + 8) = *(ulong*)(src + i + 8);
+                i += 16;
+            }
+            if (i + 8 <= len)
+            {
+                *(ulong*)(dst + i) = *(ulong*)(src + i);
+                i += 8;
+            }
+            if (i + 4 <= len)
+            {
+                *(uint*)(dst + i) = *(uint*)(src + i);
+                i += 4;
+            }
+            while (i < len)
+            {
+                dst[i] = src[i];
+                i++;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static int FillTextAsciiCore(
             byte* startPtr,
             int startByteLen,
             byte* endPtr,
@@ -70,21 +98,8 @@ namespace LitMotion
             byte* customPtr,
             int customByteLen,
             byte* dstPtr,
-            int capacity,
-            out int outLength)
+            int capacity)
         {
-            if (!IsAscii(startPtr, startByteLen) || !IsAscii(endPtr, endByteLen))
-            {
-                outLength = 0;
-                return false;
-            }
-
-            if (scrambleMode == ScrambleMode.Custom && !IsAscii(customPtr, customByteLen))
-            {
-                outLength = 0;
-                return false;
-            }
-
             int length = math.max(startByteLen, endByteLen);
             int currentTextLength = (int)math.round(length * t);
             int outPos = 0;
@@ -92,7 +107,7 @@ namespace LitMotion
             int copyEnd = math.min(math.min(currentTextLength, endByteLen), capacity);
             if (copyEnd > 0)
             {
-                Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemCpy(dstPtr, endPtr, copyEnd);
+                CopyBytesFast(dstPtr, endPtr, copyEnd);
                 outPos = copyEnd;
             }
 
@@ -101,7 +116,7 @@ namespace LitMotion
                 int copyStart = math.min(startByteLen - currentTextLength, capacity - outPos);
                 if (copyStart > 0)
                 {
-                    Unity.Collections.LowLevel.Unsafe.UnsafeUtility.MemCpy(dstPtr + outPos, startPtr + currentTextLength, copyStart);
+                    CopyBytesFast(dstPtr + outPos, startPtr + currentTextLength, copyStart);
                     outPos += copyStart;
                 }
             }
@@ -113,16 +128,26 @@ namespace LitMotion
 
                 if (scrambleMode is ScrambleMode.Uppercase or ScrambleMode.Lowercase)
                 {
-                    uint baseMask = scrambleMode == ScrambleMode.Uppercase ? ((uint)'A' * 0x01010101u) : ((uint)'a' * 0x01010101u);
-                    byte baseByte = scrambleMode == ScrambleMode.Uppercase ? (byte)'A' : (byte)'a';
-                    while (scrambleCount >= 4)
+                    ulong baseMask64 = scrambleMode == ScrambleMode.Uppercase ? ((ulong)'A' * 0x0101010101010101UL) : ((ulong)'a' * 0x0101010101010101UL);
+                    uint baseMask32 = (uint)baseMask64;
+                    byte baseByte = (byte)baseMask64;
+
+                    while (scrambleCount >= 8)
+                    {
+                        uint r0 = randomState.NextUInt();
+                        ulong u = (ulong)r0 | ((ulong)(r0 * 0x85EBCA6Bu + 0xC2B2AE35u) << 32);
+                        ulong even = u & 0x00FF00FF00FF00FFUL;
+                        ulong odd = (u >> 8) & 0x00FF00FF00FF00FFUL;
+                        *(ulong*)(dstPtr + outPos) = baseMask64 + (((even * 26UL) >> 8) & 0x00FF00FF00FF00FFUL) + ((odd * 26UL) & 0xFF00FF00FF00FF00UL);
+                        outPos += 8;
+                        scrambleCount -= 8;
+                    }
+                    if (scrambleCount >= 4)
                     {
                         uint u = randomState.NextUInt();
-                        uint b0 = ((u & 0xFFu) * 26u) >> 8;
-                        uint b1 = (((u >> 8) & 0xFFu) * 26u) >> 8;
-                        uint b2 = (((u >> 16) & 0xFFu) * 26u) >> 8;
-                        uint b3 = ((u >> 24) * 26u) >> 8;
-                        *(uint*)(dstPtr + outPos) = baseMask + (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+                        uint even = u & 0x00FF00FFu;
+                        uint odd = (u >> 8) & 0x00FF00FFu;
+                        *(uint*)(dstPtr + outPos) = baseMask32 + (((even * 26u) >> 8) & 0x00FF00FFu) + ((odd * 26u) & 0xFF00FF00u);
                         outPos += 4;
                         scrambleCount -= 4;
                     }
@@ -138,15 +163,24 @@ namespace LitMotion
                 }
                 else if (scrambleMode == ScrambleMode.Numerals)
                 {
-                    const uint baseMask = (uint)'0' * 0x01010101u;
-                    while (scrambleCount >= 4)
+                    const ulong baseMask64 = (ulong)'0' * 0x0101010101010101UL;
+                    const uint baseMask32 = (uint)'0' * 0x01010101u;
+                    while (scrambleCount >= 8)
+                    {
+                        uint r0 = randomState.NextUInt();
+                        ulong u = (ulong)r0 | ((ulong)(r0 * 0x85EBCA6Bu + 0xC2B2AE35u) << 32);
+                        ulong even = u & 0x00FF00FF00FF00FFUL;
+                        ulong odd = (u >> 8) & 0x00FF00FF00FF00FFUL;
+                        *(ulong*)(dstPtr + outPos) = baseMask64 + (((even * 10UL) >> 8) & 0x00FF00FF00FF00FFUL) + ((odd * 10UL) & 0xFF00FF00FF00FF00UL);
+                        outPos += 8;
+                        scrambleCount -= 8;
+                    }
+                    if (scrambleCount >= 4)
                     {
                         uint u = randomState.NextUInt();
-                        uint b0 = ((u & 0xFFu) * 10u) >> 8;
-                        uint b1 = (((u >> 8) & 0xFFu) * 10u) >> 8;
-                        uint b2 = (((u >> 16) & 0xFFu) * 10u) >> 8;
-                        uint b3 = ((u >> 24) * 10u) >> 8;
-                        *(uint*)(dstPtr + outPos) = baseMask + (b0 | (b1 << 8) | (b2 << 16) | (b3 << 24));
+                        uint even = u & 0x00FF00FFu;
+                        uint odd = (u >> 8) & 0x00FF00FFu;
+                        *(uint*)(dstPtr + outPos) = baseMask32 + (((even * 10u) >> 8) & 0x00FF00FFu) + ((odd * 10u) & 0xFF00FF00u);
                         outPos += 4;
                         scrambleCount -= 4;
                     }
@@ -209,7 +243,37 @@ namespace LitMotion
                 }
             }
 
-            outLength = outPos;
+            return outPos;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static bool TryFillTextAscii(
+            byte* startPtr,
+            int startByteLen,
+            byte* endPtr,
+            int endByteLen,
+            float t,
+            ScrambleMode scrambleMode,
+            ref Random randomState,
+            byte* customPtr,
+            int customByteLen,
+            byte* dstPtr,
+            int capacity,
+            out int outLength)
+        {
+            if (!IsAscii(startPtr, startByteLen) || !IsAscii(endPtr, endByteLen))
+            {
+                outLength = 0;
+                return false;
+            }
+
+            if (scrambleMode == ScrambleMode.Custom && !IsAscii(customPtr, customByteLen))
+            {
+                outLength = 0;
+                return false;
+            }
+
+            outLength = FillTextAsciiCore(startPtr, startByteLen, endPtr, endByteLen, t, scrambleMode, ref randomState, customPtr, customByteLen, dstPtr, capacity);
             return true;
         }
     }

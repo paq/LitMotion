@@ -18,43 +18,52 @@ namespace LitMotion
         where TOptions : unmanaged, IMotionOptions
         where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
     {
-        [NativeDisableUnsafePtrRestriction] internal MotionData* CorePtr;
-        [NativeDisableUnsafePtrRestriction] internal MotionValuePair<TValue>* ValuesPtr;
+        [NativeDisableUnsafePtrRestriction] internal double* TimesPtr;
+        [NativeDisableUnsafePtrRestriction] internal double* LoopStartsPtr;
+        [NativeDisableUnsafePtrRestriction] internal float* DurationsPtr;
+        [NativeDisableUnsafePtrRestriction] internal float* InvDurationsPtr;
+        [NativeDisableUnsafePtrRestriction] internal MotionColdCore* ColdCorePtr;
+        [NativeDisableUnsafePtrRestriction] internal TValue* StartValuesPtr;
+        [NativeDisableUnsafePtrRestriction] internal TValue* EndValuesPtr;
         [NativeDisableUnsafePtrRestriction] internal TOptions* OptionsPtr;
         [NativeDisableUnsafePtrRestriction] internal void* CurvesPtr;
-        [NativeDisableUnsafePtrRestriction] internal int* HasSpecialPtr;
+        [NativeDisableUnsafePtrRestriction] internal int* PackedFlagsPtr;
         [ReadOnly] public double DeltaTime;
         [ReadOnly] public double UnscaledDeltaTime;
         [ReadOnly] public double RealDeltaTime;
         [ReadOnly] internal byte SkipOutput;
         [ReadOnly] internal byte FastMode;
+        [ReadOnly] internal byte HasColdManaged;
 
         [WriteOnly] public NativeList<int>.ParallelWriter CompletedIndexList;
         [WriteOnly] public NativeArray<TValue> Output;
 
         public void Execute([AssumeRange(0, int.MaxValue)] int index)
         {
-            var cPtr = CorePtr + index;
-
             if (FastMode != 0)
             {
                 uint flags = 0u;
                 if (SkipOutput != 0)
                 {
-                    BurstMotionKernels.StepFastStatusOnly(ref *cPtr, DeltaTime, ref flags);
+                    BurstMotionKernels.StepFastStatusOnlySync(
+                        TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, ColdCorePtr,
+                        index, DeltaTime, HasColdManaged, ref flags);
                 }
                 else
                 {
                     float progress = FastMode == 2
-                        ? BurstMotionKernels.StepFastRestartEased(ref *cPtr, DeltaTime, ref flags, out var currentTime)
-                        : BurstMotionKernels.StepFastAnyCore(ref *cPtr, DeltaTime, ref flags, out currentTime);
+                        ? BurstMotionKernels.StepFastRestartEasedSync(
+                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr,
+                            index, DeltaTime, HasColdManaged, ref flags, out var currentTime)
+                        : BurstMotionKernels.StepFastAnyCoreSync(
+                            TimesPtr, TimesPtr, LoopStartsPtr, DurationsPtr, InvDurationsPtr, ColdCorePtr,
+                            index, DeltaTime, HasColdManaged, ref flags, out currentTime);
 
-                    var vPtr = ValuesPtr + index;
                     TOptions defaultOpts = default;
                     ref var optRef = ref (OptionsPtr != null ? ref OptionsPtr[index] : ref defaultOpts);
                     Output[index] = default(TAdapter).Evaluate(
-                        ref vPtr->StartValue,
-                        ref vPtr->EndValue,
+                        ref StartValuesPtr[index],
+                        ref EndValuesPtr[index],
                         ref optRef,
                         new MotionEvaluationContext
                         {
@@ -63,45 +72,43 @@ namespace LitMotion
                         });
                 }
 
-                if (Hint.Unlikely(flags != 0u) && HasSpecialPtr != null)
+                if (Hint.Unlikely(flags != 0u) && PackedFlagsPtr != null)
                 {
-                    *HasSpecialPtr = 1;
+                    BurstMotionKernels.AtomicOr(PackedFlagsPtr, (int)flags);
                 }
                 return;
             }
 
-            ref var state = ref cPtr->State;
-            ref var parameters = ref cPtr->Parameters;
-            var status = state.Status;
+            var c = ColdCorePtr + index;
+            var status = c->Status;
 
             if (Hint.Likely(status is MotionStatus.Scheduled or MotionStatus.Delayed or MotionStatus.Playing) ||
-                Hint.Unlikely(state.IsPreserved && status is MotionStatus.Completed))
+                Hint.Unlikely(c->IsPreserved && status is MotionStatus.Completed))
             {
-                if (Hint.Unlikely(state.IsInSequence))
+                if (Hint.Unlikely(c->IsInSequence))
                 {
-                    if (HasSpecialPtr != null) *HasSpecialPtr = 1;
+                    if (PackedFlagsPtr != null) BurstMotionKernels.AtomicOr(PackedFlagsPtr, (int)BurstMotionKernels.FlagHasSkipped);
                     return;
                 }
 
-                var tk = parameters.TimeKind;
+                var tk = c->TimeKind;
                 var deltaTime = Hint.Likely(tk == MotionTimeKind.Time) ? DeltaTime
                     : (tk == MotionTimeKind.UnscaledTime ? UnscaledDeltaTime
                     : (tk == MotionTimeKind.Realtime ? RealDeltaTime : 0.0));
 
-                var time = state.Time + deltaTime * state.PlaybackSpeed;
+                var time = TimesPtr[index] + deltaTime * c->PlaybackSpeed;
                 if (SkipOutput != 0)
                 {
-                    cPtr->UpdateStatusOnly(time);
+                    c->UpdateStatusOnly(time, ref TimesPtr[index], ref LoopStartsPtr[index], DurationsPtr[index]);
                 }
                 else
                 {
-                    cPtr->Update(time, CurvesPtr, index, out var progress);
-                    var vPtr = ValuesPtr + index;
+                    c->Update(time, ref TimesPtr[index], ref LoopStartsPtr[index], DurationsPtr[index], InvDurationsPtr[index], CurvesPtr, index, out var progress);
                     TOptions defaultOpts = default;
                     ref var optRef = ref (OptionsPtr != null ? ref OptionsPtr[index] : ref defaultOpts);
                     Output[index] = default(TAdapter).Evaluate(
-                        ref vPtr->StartValue,
-                        ref vPtr->EndValue,
+                        ref StartValuesPtr[index],
+                        ref EndValuesPtr[index],
                         ref optRef,
                         new MotionEvaluationContext
                         {
@@ -110,18 +117,22 @@ namespace LitMotion
                         });
                 }
 
-                if (Hint.Unlikely(state.Status != MotionStatus.Playing || state.CompletedLoops > state.PrevCompletedLoops))
+                var newStatus = c->Status;
+                if (Hint.Unlikely(newStatus != MotionStatus.Playing || (HasColdManaged != 0 && c->CompletedLoops > c->PrevCompletedLoops)))
                 {
-                    if (HasSpecialPtr != null) *HasSpecialPtr = 1;
+                    uint fl = (newStatus == MotionStatus.Completed && !c->IsPreserved)
+                        ? (BurstMotionKernels.FlagHasCallbacks | BurstMotionKernels.FlagHasCompleted)
+                        : BurstMotionKernels.FlagHasCallbacks;
+                    if (PackedFlagsPtr != null) BurstMotionKernels.AtomicOr(PackedFlagsPtr, (int)fl);
                 }
             }
             else
             {
-                if (HasSpecialPtr != null) *HasSpecialPtr = 1;
-                if ((!state.IsPreserved && status is MotionStatus.Completed) || status is MotionStatus.Canceled)
+                if (PackedFlagsPtr != null) BurstMotionKernels.AtomicOr(PackedFlagsPtr, (int)BurstMotionKernels.FlagHasSkipped);
+                if ((!c->IsPreserved && status is MotionStatus.Completed) || status is MotionStatus.Canceled)
                 {
                     CompletedIndexList.AddNoResize(index);
-                    state.Status = MotionStatus.Disposed;
+                    c->Status = MotionStatus.Disposed;
                 }
             }
         }

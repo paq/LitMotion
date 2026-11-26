@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using LitMotion.Collections;
+using Unity.IL2CPP.CompilerServices;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
 #endif
@@ -10,9 +11,20 @@ namespace LitMotion
 #if UNITY_7000_0_OR_NEWER
     [AutoStaticsCleanup]
 #endif
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal static partial class MotionManager
     {
-        static FastListCore<IMotionStorage> list;
+        static FastListCore<MotionStorageBase> list;
+
+        internal static byte BatchChecking;
+        internal static byte BatchDirty;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void MarkBatchDirty()
+        {
+            if (BatchChecking != 0) BatchDirty = 1;
+        }
 
         public static int MotionTypeCount { get; private set; }
 
@@ -26,10 +38,73 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public static ref MotionData GetDataRef(MotionHandle handle, bool checkIsInSequence = true)
+        public static double GetTime(MotionHandle handle)
         {
             CheckTypeId(handle);
-            return ref list[handle.StorageId].GetDataRef(handle, checkIsInSequence);
+            return list[handle.StorageId].GetTime(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetDelay(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetDelay(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetDuration(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetDuration(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double GetTotalDuration(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetTotalDuration(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int GetLoops(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetLoops(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static int GetCompletedLoops(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetCompletedLoops(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static float GetPlaybackSpeed(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].GetPlaybackSpeed(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void SetPlaybackSpeed(MotionHandle handle, float value)
+        {
+            CheckTypeId(handle);
+            list[handle.StorageId].SetPlaybackSpeed(handle, value);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void Preserve(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            list[handle.StorageId].Preserve(handle);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsPreserved(MotionHandle handle)
+        {
+            CheckTypeId(handle);
+            return list[handle.StorageId].IsPreserved(handle);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

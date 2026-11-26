@@ -152,12 +152,8 @@ namespace LitMotion.Editor
                 var selected = treeView.state.selectedIDs;
                 if (selected.Count > 0 && treeView.CurrentBindingItems.FirstOrDefault(x => x.id == selected[0]) is MotionDebuggerViewItem item)
                 {
-                    ref var dataRef = ref MotionManager.GetDataRef(item.Handle, false);
                     ref var managedDataRef = ref MotionManager.GetManagedDataRef(item.Handle, false);
                     var debugInfo = MotionManager.GetDebugInfo(item.Handle);
-
-                    ref var state = ref dataRef.State;
-                    ref var parameters = ref dataRef.Parameters;
 
                     using (new EditorGUILayout.VerticalScope(GUI.skin.box))
                     {
@@ -182,15 +178,15 @@ namespace LitMotion.Editor
                         GenericField("End Value", debugInfo.EndValue);
 
                         EditorGUILayout.Space(4);
-                        GenericField("Duration", parameters.Duration);
-                        GenericField("Delay", parameters.Delay);
-                        GenericField("Delay Type", parameters.DelayType);
-                        GenericField("Loops", parameters.Loops);
-                        GenericField("Loop Type", parameters.LoopType);
+                        GenericField("Duration", debugInfo.Duration);
+                        GenericField("Delay", debugInfo.Delay);
+                        GenericField("Delay Type", debugInfo.DelayType);
+                        GenericField("Loops", debugInfo.Loops);
+                        GenericField("Loop Type", debugInfo.LoopType);
 
                         EditorGUILayout.Space(4);
-                        GenericField("Ease", parameters.Ease);
-                        if (parameters.Ease is Ease.CustomAnimationCurve)
+                        GenericField("Ease", debugInfo.Ease);
+                        if (debugInfo.Ease is Ease.CustomAnimationCurve)
                         {
                             GenericField("Custom Ease Curve", debugInfo.AnimationCurve);
                         }
@@ -210,12 +206,12 @@ namespace LitMotion.Editor
                         EditorGUILayout.LabelField("Status", EditorStyles.boldLabel);
                         EditorGUILayout.Space(1);
 
-                        EditorGUILayout.LabelField("Status", state.Status.ToString());
-                        GenericField("Time", state.Time);
-                        GenericField("Completed Loops", state.CompletedLoops);
+                        EditorGUILayout.LabelField("Status", debugInfo.Status.ToString());
+                        GenericField("Time", debugInfo.Time);
+                        GenericField("Completed Loops", debugInfo.CompletedLoops);
                         EditorGUILayout.Space(4);
-                        GenericField("Playback Speed", state.PlaybackSpeed);
-                        GenericField("Is Preserved", state.IsPreserved);
+                        GenericField("Playback Speed", debugInfo.PlaybackSpeed);
+                        GenericField("Is Preserved", debugInfo.IsPreserved);
                     }
                 }
             }

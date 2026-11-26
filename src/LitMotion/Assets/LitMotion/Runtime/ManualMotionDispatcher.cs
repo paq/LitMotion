@@ -111,10 +111,7 @@ namespace LitMotion
             if (count == 0) return;
 
             var arr = runnerList.AsArray();
-            for (int i = 0; i < count; i++)
-            {
-                arr[i].Update(newTime, newTime, newTime);
-            }
+            UpdateRunnerBatcher.UpdateRunners(arr, count, newTime, newTime, newTime);
         }
 
         /// <summary>

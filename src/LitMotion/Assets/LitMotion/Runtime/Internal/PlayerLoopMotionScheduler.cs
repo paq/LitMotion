@@ -23,6 +23,7 @@ namespace LitMotion
             where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
         {
             builder.buffer.TimeKind = timeKind;
+            builder.buffer.HasDirtySettings = true;
 
 #if UNITY_EDITOR
             if (EditorApplication.isPlaying)

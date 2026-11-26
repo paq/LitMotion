@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Unity.IL2CPP.CompilerServices;
 using UnityEngine;
 using LitMotion.Adapters;
 
@@ -7,6 +8,8 @@ namespace LitMotion
     /// <summary>
     /// The main class of the LitMotion library that creates and configures motion.
     /// </summary>
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     public static partial class LMotion
     {
         /// <summary>

@@ -1,8 +1,34 @@
 using System;
 using System.Runtime.CompilerServices;
+using Unity.IL2CPP.CompilerServices;
+
+namespace Unity.IL2CPP.CompilerServices
+{
+    internal enum Option
+    {
+        NullChecks = 1,
+        ArrayBoundsChecks = 2,
+        DivideByZeroChecks = 3,
+    }
+
+    [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct | AttributeTargets.Method | AttributeTargets.Property, Inherited = false, AllowMultiple = true)]
+    internal sealed class Il2CppSetOptionAttribute : Attribute
+    {
+        public Option Option { get; }
+        public object Value { get; }
+
+        public Il2CppSetOptionAttribute(Option option, object value)
+        {
+            Option = option;
+            Value = value;
+        }
+    }
+}
 
 namespace LitMotion
 {
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal static class ArrayHelper
     {
         const int ArrayMaxSize = 0x7FFFFFC7;

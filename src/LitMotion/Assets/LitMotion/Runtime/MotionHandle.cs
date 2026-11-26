@@ -34,7 +34,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this, false).State.Time;
+                return MotionManager.GetTime(this);
             }
             set
             {
@@ -49,7 +49,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this, false).Parameters.Delay;
+                return MotionManager.GetDelay(this);
             }
         }
 
@@ -60,7 +60,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this, false).Parameters.Duration;
+                return MotionManager.GetDuration(this);
             }
         }
 
@@ -71,7 +71,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this, false).Parameters.TotalDuration;
+                return MotionManager.GetTotalDuration(this);
             }
         }
 
@@ -82,7 +82,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this, false).Parameters.Loops;
+                return MotionManager.GetLoops(this);
             }
         }
 
@@ -93,7 +93,7 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this).State.CompletedLoops;
+                return MotionManager.GetCompletedLoops(this);
             }
         }
 
@@ -104,11 +104,11 @@ namespace LitMotion
         {
             get
             {
-                return MotionManager.GetDataRef(this).State.PlaybackSpeed;
+                return MotionManager.GetPlaybackSpeed(this);
             }
             set
             {
-                MotionManager.GetDataRef(this).State.PlaybackSpeed = value;
+                MotionManager.SetPlaybackSpeed(this, value);
             }
         }
 

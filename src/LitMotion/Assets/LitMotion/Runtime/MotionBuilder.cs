@@ -12,6 +12,7 @@
 
 using System;
 using System.Runtime.CompilerServices;
+using Unity.IL2CPP.CompilerServices;
 using UnityEngine;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
@@ -19,6 +20,8 @@ using Unity.Scripting.LifecycleManagement;
 
 namespace LitMotion
 {
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal abstract class MotionBuilderBufferBase
     {
         public ushort Version;
@@ -32,6 +35,7 @@ namespace LitMotion
         public bool CancelOnError;
         public bool SkipValuesDuringDelay;
         public bool ImmediateBind = true;
+        public bool HasDirtySettings;
         public byte StateCount;
 
         public object State0;
@@ -52,8 +56,31 @@ namespace LitMotion
         protected bool ResetBase()
         {
             Version++;
-            ImmediateBind = true;
+            if (State0 != null)
+            {
+                State0 = null;
+                if (StateCount > 1)
+                {
+                    if (State1 != null) State1 = null;
+                    if (State2 != null) State2 = null;
+                }
+            }
+            StateCount = 0;
+            if (UpdateAction != null) UpdateAction = null;
 
+            if (HasDirtySettings)
+            {
+                ResetDirtySettings();
+            }
+
+            return Version != ushort.MaxValue;
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void ResetDirtySettings()
+        {
+            HasDirtySettings = false;
+            ImmediateBind = true;
             Ease = default;
             TimeKind = default;
             Delay = default;
@@ -63,15 +90,6 @@ namespace LitMotion
             CancelOnError = default;
             SkipValuesDuringDelay = default;
 
-            if (State0 != null) State0 = null;
-            if (StateCount > 1)
-            {
-                if (State1 != null) State1 = null;
-                if (State2 != null) State2 = null;
-            }
-            StateCount = 0;
-
-            if (UpdateAction != null) UpdateAction = null;
             if (OnLoopCompleteAction != null) OnLoopCompleteAction = null;
             if (OnCompleteAction != null) OnCompleteAction = null;
             if (OnCancelAction != null) OnCancelAction = null;
@@ -81,14 +99,14 @@ namespace LitMotion
 #if LITMOTION_DEBUG
             if (DebugName != null) DebugName = null;
 #endif
-
-            return Version != ushort.MaxValue;
         }
     }
 
 #if UNITY_7000_0_OR_NEWER
     [NoAutoStaticsCleanup] // Managed object pool; safe to reuse between Play mode sessions.
 #endif
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal unsafe sealed class MotionBuilderBuffer<TValue, TOptions> : MotionBuilderBufferBase
         where TValue : unmanaged
         where TOptions : unmanaged, IMotionOptions
@@ -112,7 +130,10 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Return(MotionBuilderBuffer<TValue, TOptions> buffer)
         {
-            buffer.Options = default;
+            if (typeof(TOptions) != typeof(NoOptions))
+            {
+                buffer.Options = default;
+            }
             if (buffer.ResetBase())
             {
                 var root = PoolRoot;
@@ -133,6 +154,8 @@ namespace LitMotion
     /// <typeparam name="TValue">The type of value to animate</typeparam>
     /// <typeparam name="TOptions">The type of special parameters given to the motion data</typeparam>
     /// <typeparam name="TAdapter">The type of adapter that support value animation</typeparam>
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     public struct MotionBuilder<TValue, TOptions, TAdapter> : IDisposable
         where TValue : unmanaged
         where TOptions : unmanaged, IMotionOptions
@@ -159,6 +182,7 @@ namespace LitMotion
             CheckEaseType(ease);
             CheckBuffer();
             buffer.Ease = ease;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -173,6 +197,7 @@ namespace LitMotion
             CheckBuffer();
             buffer.AnimationCurve = animationCurve;
             buffer.Ease = Ease.CustomAnimationCurve;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -190,6 +215,7 @@ namespace LitMotion
             buffer.Delay = delay;
             buffer.DelayType = delayType;
             buffer.SkipValuesDuringDelay = skipValuesDuringDelay;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -205,6 +231,7 @@ namespace LitMotion
             CheckBuffer();
             buffer.Loops = loops;
             buffer.LoopType = loopType;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -231,6 +258,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.OnCancelAction += callback;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -244,6 +272,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.OnCompleteAction += callback;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -257,6 +286,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.OnLoopCompleteAction += callback;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -270,6 +300,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.CancelOnError = cancelOnError;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -283,6 +314,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.ImmediateBind = immediateBind;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -296,6 +328,7 @@ namespace LitMotion
         {
             CheckBuffer();
             buffer.Scheduler = scheduler;
+            buffer.HasDirtySettings = true;
             return this;
         }
 
@@ -310,6 +343,7 @@ namespace LitMotion
 #if LITMOTION_DEBUG
             CheckBuffer();
             buffer.DebugName = debugName;
+            buffer.HasDirtySettings = true;
 #endif
             return this;
         }

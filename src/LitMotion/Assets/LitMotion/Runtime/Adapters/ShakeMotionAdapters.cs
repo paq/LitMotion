@@ -19,10 +19,10 @@ namespace LitMotion.Adapters
     internal static class ShakeNoise
     {
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static float SampleAxis(float4 px, float4 fx, float fadeX, float offset)
+        internal static float SampleAxis(float4 px, float4 fx, float fadeX, float offset)
         {
             float iy0 = math.floor(offset);
-            float fy0 = math.frac(offset);
+            float fy0 = offset - iy0;
             float2 piy = new float2(iy0, iy0 + 1.0f);
             piy -= math.floor(piy * (1.0f / 289.0f)) * 289.0f;
             float4 iy = piy.xxyy;
@@ -47,10 +47,51 @@ namespace LitMotion.Adapters
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        static void PrepareX(float pf, out float4 px, out float4 fx, out float fadeX)
+        internal static float2 SampleAxes2(float4 px, float4 fx, float fadeX, float offset0, float offset1)
+        {
+            float iy0A = math.floor(offset0);
+            float iy0B = math.floor(offset1);
+            float fy0A = offset0 - iy0A;
+            float fy0B = offset1 - iy0B;
+
+            float4 piyAB = new float4(iy0A, iy0A + 1.0f, iy0B, iy0B + 1.0f);
+            piyAB -= math.floor(piyAB * (1.0f / 289.0f)) * 289.0f;
+
+            float4 iA = px + piyAB.xxyy;
+            float4 iB = px + piyAB.zzww;
+            iA = (34.0f * iA + 1.0f) * iA;
+            iB = (34.0f * iB + 1.0f) * iB;
+            iA -= math.floor(iA * (1.0f / 289.0f)) * 289.0f;
+            iB -= math.floor(iB * (1.0f / 289.0f)) * 289.0f;
+
+            float4 gxA = math.frac(iA * (1.0f / 41.0f)) * 2.0f - 1.0f;
+            float4 gxB = math.frac(iB * (1.0f / 41.0f)) * 2.0f - 1.0f;
+            float4 gyA = math.abs(gxA) - 0.5f;
+            float4 gyB = math.abs(gxB) - 0.5f;
+            gxA -= math.floor(gxA + 0.5f);
+            gxB -= math.floor(gxB + 0.5f);
+
+            float4 normA = 1.79284291400159f - 0.85373472095314f * (gxA * gxA + gyA * gyA);
+            float4 normB = 1.79284291400159f - 0.85373472095314f * (gxB * gxB + gyB * gyB);
+            gxA *= normA; gyA *= normA;
+            gxB *= normB; gyB *= normB;
+
+            float4 fyA = new float4(fy0A, fy0A, fy0A - 1.0f, fy0A - 1.0f);
+            float4 fyB = new float4(fy0B, fy0B, fy0B - 1.0f, fy0B - 1.0f);
+            float4 nA = gxA * fx + gyA * fyA;
+            float4 nB = gxB * fx + gyB * fyB;
+
+            float4 nxAB = math.lerp(new float4(nA.xz, nB.xz), new float4(nA.yw, nB.yw), fadeX);
+            float2 fy0 = new float2(fy0A, fy0B);
+            float2 fadeY = fy0 * fy0 * fy0 * (fy0 * (fy0 * 6.0f - 15.0f) + 10.0f);
+            return 2.3f * math.lerp(nxAB.xz, nxAB.yw, fadeY);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static void PrepareX(float pf, out float4 px, out float4 fx, out float fadeX)
         {
             float ix0 = math.floor(pf);
-            float fx0 = math.frac(pf);
+            float fx0 = pf - ix0;
             float2 pix = new float2(ix0, ix0 + 1.0f);
             pix -= math.floor(pix * (1.0f / 289.0f)) * 289.0f;
             pix = (34.0f * pix + 1.0f) * pix;
@@ -72,24 +113,23 @@ namespace LitMotion.Adapters
         public static float2 PerlinNoise2(uint seed, float pf)
         {
             PrepareX(pf, out var px, out var fx, out var fadeX);
-            float o0 = (math.hash(new uint2(seed, 0u)) & 65535u) * (1f / 256f);
-            float o1 = (math.hash(new uint2(seed, 1u)) & 65535u) * (1f / 256f);
-            return new float2(
-                SampleAxis(px, fx, fadeX, o0),
-                SampleAxis(px, fx, fadeX, o1));
+            uint baseH = seed * 0x6E624EB7u + 0xDD49C23Bu;
+            float o0 = (baseH & 65535u) * (1f / 256f);
+            float o1 = ((baseH + 0x7383ED49u) & 65535u) * (1f / 256f);
+            return SampleAxes2(px, fx, fadeX, o0, o1);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float3 PerlinNoise3(uint seed, float pf)
         {
             PrepareX(pf, out var px, out var fx, out var fadeX);
-            float o0 = (math.hash(new uint2(seed, 0u)) & 65535u) * (1f / 256f);
-            float o1 = (math.hash(new uint2(seed, 1u)) & 65535u) * (1f / 256f);
-            float o2 = (math.hash(new uint2(seed, 2u)) & 65535u) * (1f / 256f);
-            return new float3(
-                SampleAxis(px, fx, fadeX, o0),
-                SampleAxis(px, fx, fadeX, o1),
-                SampleAxis(px, fx, fadeX, o2));
+            uint baseH = seed * 0x6E624EB7u + 0xDD49C23Bu;
+            float o0 = (baseH & 65535u) * (1f / 256f);
+            float o1 = ((baseH + 0x7383ED49u) & 65535u) * (1f / 256f);
+            float o2 = ((baseH + (2u * 0x7383ED49u)) & 65535u) * (1f / 256f);
+            float2 xy = SampleAxes2(px, fx, fadeX, o0, o1);
+            float z = SampleAxis(px, fx, fadeX, o2);
+            return new float3(xy.x, xy.y, z);
         }
     }
 

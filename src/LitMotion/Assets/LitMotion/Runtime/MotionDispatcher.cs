@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using Unity.Collections;
+using Unity.IL2CPP.CompilerServices;
 using UnityEngine;
 using LitMotion.Collections;
 #if UNITY_7000_0_OR_NEWER
@@ -19,11 +20,15 @@ namespace LitMotion
 #if UNITY_7000_0_OR_NEWER
     [AutoStaticsCleanup]
 #endif
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     public static partial class MotionDispatcher
     {
 #if UNITY_7000_0_OR_NEWER
         [AutoStaticsCleanup]
 #endif
+        [Il2CppSetOption(Option.NullChecks, false)]
+        [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
         static partial class StorageCache<TValue, TOptions, TAdapter>
             where TValue : unmanaged
             where TOptions : unmanaged, IMotionOptions
@@ -296,15 +301,11 @@ namespace LitMotion
             var realtime = Time.realtimeSinceStartupAsDouble;
             if (playerLoopTiming == PlayerLoopTiming.FixedUpdate)
             {
-                var time = Time.fixedTimeAsDouble;
-                var unscaledTime = Time.fixedUnscaledTimeAsDouble;
-                for (int i = 0; i < count; i++) runners[i].Update(time, unscaledTime, realtime);
+                UpdateRunnerBatcher.UpdateRunners(runners, count, Time.fixedTimeAsDouble, Time.fixedUnscaledTimeAsDouble, realtime);
             }
             else
             {
-                var time = Time.timeAsDouble;
-                var unscaledTime = Time.unscaledTimeAsDouble;
-                for (int i = 0; i < count; i++) runners[i].Update(time, unscaledTime, realtime);
+                UpdateRunnerBatcher.UpdateRunners(runners, count, Time.timeAsDouble, Time.unscaledTimeAsDouble, realtime);
             }
         }
     }
@@ -380,11 +381,7 @@ namespace LitMotion
 
             var runners = updateRunners.AsArray();
             var editorTime = EditorApplication.timeSinceStartup;
-            var realtime = Time.realtimeSinceStartupAsDouble;
-            for (int i = 0; i < count; i++)
-            {
-                runners[i].Update(editorTime, editorTime, realtime);
-            }
+            UpdateRunnerBatcher.UpdateRunners(runners, count, editorTime, editorTime, Time.realtimeSinceStartupAsDouble);
         }
     }
 #endif

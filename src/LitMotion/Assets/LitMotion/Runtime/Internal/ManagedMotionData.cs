@@ -14,6 +14,8 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Unity.Collections.LowLevel.Unsafe;
+using Unity.IL2CPP.CompilerServices;
+using UnityEngine;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
 #endif
@@ -29,7 +31,21 @@ namespace LitMotion
         public static readonly object MultiState = new();
     }
 
+#if UNITY_7000_0_OR_NEWER
+    [NoAutoStaticsCleanup]
+#endif
+    internal static class KnownTransformDelegates
+    {
+        public static readonly Action<Vector3, Transform> Position = static (x, t) => t.position = x;
+        public static readonly Action<Vector3, Transform> LocalPosition = static (x, t) => t.localPosition = x;
+        public static readonly Action<Vector3, Transform> LocalScale = static (x, t) => t.localScale = x;
+        public static readonly Action<Quaternion, Transform> Rotation = static (x, t) => t.rotation = x;
+        public static readonly Action<Quaternion, Transform> LocalRotation = static (x, t) => t.localRotation = x;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal unsafe struct FastCallbackData
     {
         public object Action;
@@ -44,6 +60,48 @@ namespace LitMotion
             {
                 if (state != FastCallbackSentinels.MultiState)
                 {
+                    if (typeof(TValue) == typeof(Vector3))
+                    {
+                        Vector3 v3;
+                        fixed (TValue* pVal = &value)
+                        {
+                            v3 = *(Vector3*)pVal;
+                        }
+                        if ((object)action == (object)KnownTransformDelegates.Position)
+                        {
+                            UnsafeUtility.As<object, Transform>(ref state).position = v3;
+                            return;
+                        }
+                        if ((object)action == (object)KnownTransformDelegates.LocalPosition)
+                        {
+                            UnsafeUtility.As<object, Transform>(ref state).localPosition = v3;
+                            return;
+                        }
+                        if ((object)action == (object)KnownTransformDelegates.LocalScale)
+                        {
+                            UnsafeUtility.As<object, Transform>(ref state).localScale = v3;
+                            return;
+                        }
+                    }
+                    else if (typeof(TValue) == typeof(Quaternion))
+                    {
+                        Quaternion q;
+                        fixed (TValue* pVal = &value)
+                        {
+                            q = *(Quaternion*)pVal;
+                        }
+                        if ((object)action == (object)KnownTransformDelegates.Rotation)
+                        {
+                            UnsafeUtility.As<object, Transform>(ref state).rotation = q;
+                            return;
+                        }
+                        if ((object)action == (object)KnownTransformDelegates.LocalRotation)
+                        {
+                            UnsafeUtility.As<object, Transform>(ref state).localRotation = q;
+                            return;
+                        }
+                    }
+
                     UnsafeUtility.As<object, Action<TValue, object>>(ref action)(value, state);
                 }
                 else

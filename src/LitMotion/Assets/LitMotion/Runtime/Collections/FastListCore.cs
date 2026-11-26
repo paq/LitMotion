@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Unity.IL2CPP.CompilerServices;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
 #endif
@@ -12,6 +13,8 @@ namespace LitMotion.Collections
     /// </summary>
     /// <typeparam name="T">Element type</typeparam>
     [StructLayout(LayoutKind.Auto)]
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     public struct FastListCore<T>
     {
         const int InitialCapacity = 8;

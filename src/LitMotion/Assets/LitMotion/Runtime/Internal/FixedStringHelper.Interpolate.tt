@@ -41,6 +41,29 @@ namespace LitMotion
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public unsafe static bool IsFastAscii(ref FixedString<#=size#>Bytes start, ref FixedString<#=size#>Bytes end, ref StringOptions options)
+        {
+            if (options.RichTextEnabled) return false;
+            if (!IsAscii(start.GetUnsafePtr(), start.Length) || !IsAscii(end.GetUnsafePtr(), end.Length)) return false;
+            if (options.ScrambleMode == ScrambleMode.Custom && !IsAscii(options.CustomScrambleChars.GetUnsafePtr(), options.CustomScrambleChars.Length)) return false;
+            return true;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public unsafe static void InterpolateFastAscii(ref FixedString<#=size#>Bytes start, ref FixedString<#=size#>Bytes end, float t, ScrambleMode scrambleMode, ref Random randomState, ref FixedString64Bytes customScrambleChars, ref FixedString<#=size#>Bytes result)
+        {
+            byte* dstPtr = result.GetUnsafePtr();
+            int len = FillTextAsciiCore(
+                start.GetUnsafePtr(), start.Length,
+                end.GetUnsafePtr(), end.Length,
+                t, scrambleMode, ref randomState,
+                customScrambleChars.GetUnsafePtr(), customScrambleChars.Length,
+                dstPtr, FixedString<#=size#>Bytes.UTF8MaxLengthInBytes);
+            dstPtr[len] = 0;
+            *(ushort*)UnsafeUtility.AddressOf(ref result) = (ushort)len;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static void Interpolate(ref FixedString<#=size#>Bytes start, ref FixedString<#=size#>Bytes end, float t, ScrambleMode scrambleMode, bool richTextEnabled, ref Random randomState, ref FixedString64Bytes customScrambleChars, out FixedString<#=size#>Bytes result)
         {
             result = default;

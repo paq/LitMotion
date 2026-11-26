@@ -4,8 +4,11 @@ using System.Runtime.CompilerServices;
 using LitMotion.Adapters;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
+using Unity.IL2CPP.CompilerServices;
 using Unity.Jobs;
+using Unity.Jobs.LowLevel.Unsafe;
 using Unity.Mathematics;
+using UnityEngine;
 #if UNITY_7000_0_OR_NEWER
 using Unity.Scripting.LifecycleManagement;
 #endif
@@ -25,16 +28,385 @@ namespace LitMotion
         public void Reset(double time, double unscaledTime, double realtime);
     }
 
-    internal abstract class UpdateRunnerBase : IUpdateRunner
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
+    internal abstract unsafe class UpdateRunnerBase : IUpdateRunner
     {
-        protected double prevTime;
-        protected double prevUnscaledTime;
-        protected double prevRealtime;
+        internal readonly MotionStorageBase baseStorage;
+        internal readonly short adapterKind;
+        internal readonly int valueSize;
+        internal readonly int parallelThreshold;
+        internal double prevTime;
+        internal double prevUnscaledTime;
+        internal double prevRealtime;
 
-        public abstract IMotionStorage UntypedStorage { get; }
-        IMotionStorage IUpdateRunner.Storage => UntypedStorage;
+        protected UpdateRunnerBase(MotionStorageBase baseStorage, short adapterKind, int valueSize, int parallelThreshold, double time, double unscaledTime, double realtime)
+        {
+            this.baseStorage = baseStorage;
+            this.adapterKind = adapterKind;
+            this.valueSize = valueSize;
+            this.parallelThreshold = parallelThreshold;
+            prevTime = time;
+            prevUnscaledTime = unscaledTime;
+            prevRealtime = realtime;
+            if (baseStorage.kernelDataPtr != null)
+            {
+                baseStorage.kernelDataPtr->AdapterKind = adapterKind;
+            }
+        }
+
+        public IMotionStorage UntypedStorage => baseStorage;
+        IMotionStorage IUpdateRunner.Storage => baseStorage;
         public abstract void Update(double time, double unscaledTime, double realtime);
         public abstract void Reset(double time, double unscaledTime, double realtime);
+        internal abstract void FinishBatchedInPlace(ref BurstKernelData data);
+        internal abstract void InvokeBatchedPlaying(byte* outputPtr, int count);
+        internal abstract void CompleteActivePipeline();
+    }
+
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
+    internal static unsafe class UpdateRunnerBatcher
+    {
+        sealed class ScratchCleanup : IDisposable
+        {
+            public void Dispose()
+            {
+                if (batchItemsPtr != null)
+                {
+                    UnsafeUtility.Free(batchItemsPtr, Allocator.Persistent);
+                    batchItemsPtr = null;
+                    batchItemsCap = 0;
+                }
+                if (scratchPtr != null)
+                {
+                    UnsafeUtility.Free(scratchPtr, Allocator.Persistent);
+                    scratchPtr = null;
+                    scratchCapBytes = 0;
+                }
+            }
+        }
+
+        static bool batchScratchInUse;
+        static bool cleanupRegistered;
+        static BurstKernelData* batchItemsPtr;
+        static int batchItemsCap;
+        static byte* scratchPtr;
+        static long scratchCapBytes;
+        static UpdateRunnerBase[] activeRunnersCache;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        static long Align64(long x) => (x + 63L) & ~63L;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static void UpdateRunners(UpdateRunnerBase[] runners, int runnerCount, double time, double unscaledTime, double realtime)
+        {
+            if (runnerCount == 1)
+            {
+                runners[0].Update(time, unscaledTime, realtime);
+                return;
+            }
+
+            UpdateRunnerBase firstActive = null;
+            int firstActiveIdx = -1;
+
+            for (int i = 0; i < runnerCount; i++)
+            {
+                var r = runners[i];
+                var s = r.baseStorage;
+                int c = s.tail;
+                if (c == 0 || (s.sequenceMotionCount == c && !s.hasPendingRemovals))
+                {
+                    r.prevTime = time;
+                    r.prevUnscaledTime = unscaledTime;
+                    r.prevRealtime = realtime;
+                    continue;
+                }
+
+                if (firstActive == null)
+                {
+                    firstActive = r;
+                    firstActiveIdx = i;
+                }
+                else
+                {
+                    if (!batchScratchInUse)
+                    {
+                        ExecuteMultiRunnerBatchGuarded(runners, firstActiveIdx, runnerCount, time, unscaledTime, realtime);
+                    }
+                    else
+                    {
+                        firstActive.Update(time, unscaledTime, realtime);
+                        for (int j = i; j < runnerCount; j++)
+                        {
+                            runners[j].Update(time, unscaledTime, realtime);
+                        }
+                    }
+                    return;
+                }
+            }
+
+            firstActive?.Update(time, unscaledTime, realtime);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ExecuteMultiRunnerBatchGuarded(UpdateRunnerBase[] runners, int startIdx, int runnerCount, double time, double unscaledTime, double realtime)
+        {
+            batchScratchInUse = true;
+            try
+            {
+                ExecuteMultiRunnerBatchCore(runners, startIdx, runnerCount, time, unscaledTime, realtime);
+            }
+            finally
+            {
+                MotionManager.BatchChecking = 0;
+                batchScratchInUse = false;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void EnsureBatchBuffers(int maxRunners, long minScratchBytes)
+        {
+            if (!cleanupRegistered)
+            {
+                cleanupRegistered = true;
+                UpdateRunnerNativeMemory.Register(new ScratchCleanup());
+            }
+
+            if (activeRunnersCache == null || activeRunnersCache.Length < maxRunners)
+            {
+                int cap = math.max(32, math.ceilpow2(maxRunners));
+                activeRunnersCache = new UpdateRunnerBase[cap];
+            }
+
+            if (batchItemsCap < maxRunners)
+            {
+                if (batchItemsPtr != null) UnsafeUtility.Free(batchItemsPtr, Allocator.Persistent);
+                int cap = math.max(32, math.ceilpow2(maxRunners));
+                batchItemsPtr = (BurstKernelData*)UnsafeUtility.Malloc((long)cap * sizeof(BurstKernelData), 64, Allocator.Persistent);
+                UnsafeUtility.MemClear(batchItemsPtr, (long)cap * sizeof(BurstKernelData));
+                batchItemsCap = cap;
+            }
+
+            if (scratchCapBytes < minScratchBytes)
+            {
+                long cap = scratchCapBytes > 0 ? scratchCapBytes : 65536L;
+                while (cap < minScratchBytes) cap *= 2L;
+                byte* newScratch = (byte*)UnsafeUtility.Malloc(cap, 64, Allocator.Persistent);
+                if (scratchPtr != null)
+                {
+                    UnsafeUtility.MemCpy(newScratch, scratchPtr, scratchCapBytes);
+                    UnsafeUtility.Free(scratchPtr, Allocator.Persistent);
+                }
+                scratchPtr = newScratch;
+                scratchCapBytes = cap;
+            }
+        }
+
+        static void ExecuteMultiRunnerBatchCore(UpdateRunnerBase[] runners, int startIdx, int runnerCount, double time, double unscaledTime, double realtime)
+        {
+            int maxActive = runnerCount - startIdx;
+            if (batchItemsCap < maxActive || scratchCapBytes == 0)
+            {
+                EnsureBatchBuffers(maxActive, 65536L);
+            }
+
+            var runnerRefs = activeRunnersCache;
+            var items = batchItemsPtr;
+            long cursorOffset = 0;
+            int batchLen = 0;
+            int burstEligibleCount = 0;
+
+            for (int i = startIdx; i < runnerCount; i++)
+            {
+                var r = runners[i];
+                var s = r.baseStorage;
+                int c = s.tail;
+                if (c == 0 || (s.sequenceMotionCount == c && !s.hasPendingRemovals))
+                {
+                    r.prevTime = time;
+                    r.prevUnscaledTime = unscaledTime;
+                    r.prevRealtime = realtime;
+                    continue;
+                }
+
+                int b = batchLen++;
+                runnerRefs[b] = r;
+                var d = items + b;
+
+                byte fastMode = s.GetFastMode();
+                short kind = r.adapterKind;
+                bool hasCb = s.updateActionCount > 0;
+                int effThreshold = hasCb ? r.parallelThreshold : 131072;
+
+                if (b == 0)
+                {
+                    if (kind != 0 && c < effThreshold && fastMode != 0 && s.curvesArray == null)
+                    {
+                        double dt = time - r.prevTime;
+                        r.prevTime = time;
+                        r.prevUnscaledTime = unscaledTime;
+                        r.prevRealtime = realtime;
+                        s.ClearPendingRemovals();
+
+                        long outOffset = -1;
+                        if (hasCb)
+                        {
+                            long outLen = Align64((long)c * r.valueSize);
+                            if (cursorOffset + outLen > scratchCapBytes)
+                            {
+                                EnsureBatchBuffers(maxActive, cursorOffset + outLen);
+                            }
+                            outOffset = cursorOffset;
+                            cursorOffset += outLen;
+                        }
+
+                        d->DeltaTime = dt;
+                        d->Slab = s.slabHeaderPtr;
+                        d->DestTimesPtr = s.timesPtr;
+                        d->OutputPtr = (byte*)outOffset;
+                        d->StartIndex = 0;
+                        d->EndIndex = c;
+                        d->AdapterKind = kind;
+                        d->FastMode = fastMode;
+                        d->UniformEase = s.uniformEase;
+                        d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
+                        d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
+                        d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
+                        d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
+                        d->SkipOutput = hasCb ? (byte)0 : (byte)1;
+                        d->Speculative = 0;
+                        d->SpeculativeClean = 1;
+                        burstEligibleCount++;
+                    }
+                    else
+                    {
+                        d->AdapterKind = -1;
+                    }
+                }
+                else
+                {
+                    double dt = time - r.prevTime;
+                    if (kind != 0 && c < effThreshold && fastMode != 0 && s.isSteadyPlaying && s.nonUnitSpeedCount == 0 && dt >= 0.0)
+                    {
+                        long timesLen = Align64((long)c * sizeof(double));
+                        long outLen = hasCb ? Align64((long)c * r.valueSize) : 0;
+                        if (cursorOffset + timesLen + outLen > scratchCapBytes)
+                        {
+                            EnsureBatchBuffers(maxActive, cursorOffset + timesLen + outLen);
+                        }
+
+                        long timesOff = cursorOffset;
+                        cursorOffset += timesLen;
+                        long outOff = -1;
+                        if (hasCb)
+                        {
+                            outOff = cursorOffset;
+                            cursorOffset += outLen;
+                        }
+
+                        d->DeltaTime = dt;
+                        d->Slab = s.slabHeaderPtr;
+                        d->DestTimesPtr = (double*)timesOff;
+                        d->OutputPtr = (byte*)outOff;
+                        d->StartIndex = 0;
+                        d->EndIndex = c;
+                        d->AdapterKind = kind;
+                        d->FastMode = fastMode;
+                        d->UniformEase = s.uniformEase;
+                        d->SteadyPlaying = 1;
+                        d->NonUnitSpeed = 0;
+                        d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
+                        d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
+                        d->SkipOutput = hasCb ? (byte)0 : (byte)1;
+                        d->Speculative = 1;
+                        d->SpeculativeClean = 0;
+                        burstEligibleCount++;
+                    }
+                    else
+                    {
+                        d->AdapterKind = -1;
+                    }
+                }
+            }
+
+            if (burstEligibleCount > 0)
+            {
+                byte* baseScratch = scratchPtr;
+                if (items[0].AdapterKind > 0)
+                {
+                    long outOff0 = (long)items[0].OutputPtr;
+                    items[0].OutputPtr = outOff0 >= 0 ? (baseScratch + outOff0) : null;
+                }
+                for (int b = 1; b < batchLen; b++)
+                {
+                    var d = items + b;
+                    if (d->AdapterKind > 0)
+                    {
+                        d->DestTimesPtr = (double*)(baseScratch + (long)d->DestTimesPtr);
+                        long outOff = (long)d->OutputPtr;
+                        d->OutputPtr = outOff >= 0 ? (baseScratch + outOff) : null;
+                    }
+                }
+
+                BurstMotionKernels.EvaluateBatch(items, batchLen);
+            }
+
+            MotionManager.BatchDirty = 0;
+            MotionManager.BatchChecking = 1;
+
+            for (int b = 0; b < batchLen; b++)
+            {
+                var r = runnerRefs[b];
+                runnerRefs[b] = null;
+                ref var d = ref items[b];
+
+                if (b == 0 && d.AdapterKind > 0)
+                {
+                    r.FinishBatchedInPlace(ref d);
+                }
+                else if (d.AdapterKind > 0 && d.SpeculativeClean != 0 && MotionManager.BatchDirty == 0)
+                {
+                    var s = r.baseStorage;
+                    r.prevTime = time;
+                    r.prevUnscaledTime = unscaledTime;
+                    r.prevRealtime = realtime;
+                    s.ClearPendingRemovals();
+
+                    double* dstT = s.timesPtr;
+                    double* srcT = d.DestTimesPtr;
+                    int n = d.EndIndex;
+                    if (n <= 128)
+                    {
+                        int k = 0;
+                        for (; k + 4 <= n; k += 4)
+                        {
+                            dstT[k] = srcT[k];
+                            dstT[k + 1] = srcT[k + 1];
+                            dstT[k + 2] = srcT[k + 2];
+                            dstT[k + 3] = srcT[k + 3];
+                        }
+                        for (; k < n; k++)
+                        {
+                            dstT[k] = srcT[k];
+                        }
+                    }
+                    else
+                    {
+                        UnsafeUtility.MemCpy(dstT, srcT, (long)n * sizeof(double));
+                    }
+
+                    if (s.updateActionCount > 0)
+                    {
+                        r.InvokeBatchedPlaying(d.OutputPtr, n);
+                    }
+                }
+                else
+                {
+                    r.Update(time, unscaledTime, realtime);
+                }
+            }
+        }
     }
 
 #if UNITY_7000_0_OR_NEWER
@@ -75,14 +447,17 @@ namespace LitMotion
         }
     }
 
+    [Il2CppSetOption(Option.NullChecks, false)]
+    [Il2CppSetOption(Option.ArrayBoundsChecks, false)]
     internal sealed unsafe class UpdateRunner<TValue, TOptions, TAdapter> : UpdateRunnerBase, IDisposable
         where TValue : unmanaged
         where TOptions : unmanaged, IMotionOptions
         where TAdapter : unmanaged, IMotionAdapter<TValue, TOptions>
     {
         const int StackAllocCompletedLimit = 512;
+        const int MaxPipelineSlices = 8;
 
-        static int ResolveAdapterKind()
+        static short ResolveAdapterKind()
         {
             var t = typeof(TAdapter);
             if (t == typeof(FloatMotionAdapter)) return 1;
@@ -107,37 +482,73 @@ namespace LitMotion
             return 0;
         }
 
+        static int ResolveParallelThreshold(short kind)
+        {
+            return kind is >= 1 and <= 11 ? 16384 : 2048;
+        }
+
         public UpdateRunner(MotionStorage<TValue, TOptions, TAdapter> storage, double time, double unscaledTime, double realtime)
+            : base(storage, ResolveAdapterKind(), sizeof(TValue), ResolveParallelThreshold(ResolveAdapterKind()), time, unscaledTime, realtime)
         {
             this.storage = storage;
-            prevTime = time;
-            prevUnscaledTime = unscaledTime;
-            prevRealtime = realtime;
-
-            int kind = ResolveAdapterKind();
-            adapterKind = kind;
-            parallelThreshold = kind is >= 1 and <= 11 ? 16384 : 2048;
-            launcher = BurstMotionKernels.GetLauncher(kind);
         }
 
         readonly MotionStorage<TValue, TOptions, TAdapter> storage;
-        readonly int adapterKind;
-        readonly int parallelThreshold;
-        readonly ManagedKernelLauncher launcher;
 
+        TValue* persistentOutputPtr;
+        int persistentOutputCap;
         NativeArray<TValue> parallelOutput;
         NativeList<int> parallelCompletedList;
-        int* parallelSpecialFlagPtr;
+        int* parallelFlagsPtr;
+        JobHandle[] pipelineHandles;
+        int pipelineNextSlice;
+        int pipelineSliceCount;
         bool registeredCleanup;
 
         public MotionStorage<TValue, TOptions, TAdapter> Storage => storage;
-        public override IMotionStorage UntypedStorage => storage;
+
+        internal override void CompleteActivePipeline()
+        {
+            var handles = pipelineHandles;
+            int total = pipelineSliceCount;
+            for (int p = pipelineNextSlice; p < total; p++)
+            {
+                handles[p].Complete();
+            }
+            pipelineNextSlice = total;
+            pipelineSliceCount = 0;
+            storage.activePipelineRunner = null;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        TValue* GetOutputBuffer(int count)
+        {
+            return count <= persistentOutputCap ? persistentOutputPtr : GrowPersistentOutput(count);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        TValue* GrowPersistentOutput(int count)
+        {
+            if (!registeredCleanup)
+            {
+                registeredCleanup = true;
+                UpdateRunnerNativeMemory.Register(this);
+            }
+            if (persistentOutputPtr != null)
+            {
+                UnsafeUtility.Free(persistentOutputPtr, Allocator.Persistent);
+            }
+            int cap = math.max(64, math.ceilpow2(count));
+            persistentOutputPtr = (TValue*)UnsafeUtility.Malloc((long)cap * sizeof(TValue), 64, Allocator.Persistent);
+            persistentOutputCap = cap;
+            return persistentOutputPtr;
+        }
 
         public override void Update(double time, double unscaledTime, double realtime)
         {
             var s = storage;
-            var count = s.Count;
-            if (count == 0 || (s.SequenceMotionCount == count && !s.HasPendingRemovals))
+            var count = s.tail;
+            if (count == 0 || (s.sequenceMotionCount == count && !s.hasPendingRemovals))
             {
                 prevTime = time;
                 prevUnscaledTime = unscaledTime;
@@ -155,20 +566,22 @@ namespace LitMotion
             byte fastMode = s.GetFastMode();
             s.ClearPendingRemovals();
 
-            if (count < parallelThreshold)
+            int effThreshold = (s.updateActionCount > 0 || adapterKind == 0) ? parallelThreshold : 131072;
+
+            if (count < effThreshold)
             {
-                if (fastMode != 0)
+                if (fastMode != 0 && adapterKind != 0)
                 {
-                    ExecuteSingleThreadCore(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, null, fastMode);
+                    ExecuteSingleThreadFast(s, count, deltaTime, fastMode);
                 }
                 else if (count <= StackAllocCompletedLimit)
                 {
                     int* completedPtr = stackalloc int[count];
-                    ExecuteSingleThreadCore(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, completedPtr, 0);
+                    ExecuteSingleThreadGeneral(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, completedPtr, fastMode);
                 }
                 else
                 {
-                    ExecuteSingleThreadLargeCompleted(s, count, deltaTime, unscaledDeltaTime, realDeltaTime);
+                    ExecuteSingleThreadLargeCompleted(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, fastMode);
                 }
             }
             else
@@ -177,16 +590,63 @@ namespace LitMotion
             }
         }
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void ExecuteSingleThreadLargeCompleted(MotionStorage<TValue, TOptions, TAdapter> s, int count, double deltaTime, double unscaledDeltaTime, double realDeltaTime)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        void ExecuteSingleThreadFast(
+            MotionStorage<TValue, TOptions, TAdapter> s,
+            int count,
+            double deltaTime,
+            byte fastMode)
         {
-            fixed (int* completedPtr = s.GetCompletedIndexArray(count))
+            var d = s.kernelDataPtr;
+            d->DeltaTime = deltaTime;
+            d->EndIndex = count;
+            d->FastMode = fastMode;
+            d->UniformEase = s.uniformEase;
+            d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
+            d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
+            d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
+            d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
+
+            bool hasBoundCallbacks = s.updateActionCount > 0;
+            if (!hasBoundCallbacks)
             {
-                ExecuteSingleThreadCore(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, completedPtr, 0);
+                d->SkipOutput = 1;
+                BurstMotionKernels.Execute(d);
+                uint fl = d->Flags;
+                s.isSteadyPlaying = (fl & BurstMotionKernels.FlagDirtySteady) == 0;
+
+                if ((fl & ~BurstMotionKernels.FlagDirtySteady) != 0)
+                {
+                    if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                    if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
+                    {
+                        InvokeCallbacksNoOutput(s, count);
+                    }
+                }
+            }
+            else
+            {
+                TValue* outPtr = GetOutputBuffer(count);
+                d->OutputPtr = (byte*)outPtr;
+                d->SkipOutput = 0;
+                BurstMotionKernels.Execute(d);
+                uint fl = d->Flags;
+                s.isSteadyPlaying = (fl & BurstMotionKernels.FlagDirtySteady) == 0;
+                DispatchManagedCallbacks(s, outPtr, count, fl, true);
             }
         }
 
-        void ExecuteSingleThreadCore(
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void ExecuteSingleThreadLargeCompleted(MotionStorage<TValue, TOptions, TAdapter> s, int count, double deltaTime, double unscaledDeltaTime, double realDeltaTime, byte fastMode)
+        {
+            fixed (int* completedPtr = s.GetCompletedIndexArray(count))
+            {
+                ExecuteSingleThreadGeneral(s, count, deltaTime, unscaledDeltaTime, realDeltaTime, completedPtr, fastMode);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        void ExecuteSingleThreadGeneral(
             MotionStorage<TValue, TOptions, TAdapter> s,
             int count,
             double deltaTime,
@@ -195,112 +655,122 @@ namespace LitMotion
             int* completedPtr,
             byte fastMode)
         {
-            var kernel = launcher;
-            bool hasBoundCallbacks = s.UpdateActionCount > 0;
+            bool hasBoundCallbacks = s.updateActionCount > 0;
+            short kind = adapterKind;
 
-            BurstStepContext ctx;
-            ctx.DeltaTime = deltaTime;
-            ctx.UnscaledDeltaTime = unscaledDeltaTime;
-            ctx.RealDeltaTime = realDeltaTime;
-            ctx.OptionsPtr = null;
-            ctx.CurvesPtr = null;
-            ctx.CompletedPtr = completedPtr;
-            ctx.Count = count;
-            ctx.CompletedCount = 0;
-            ctx.Flags = 0u;
-            ctx.FastMode = fastMode;
-            ctx.UniformEase = s.uniformEase;
+            var d = s.kernelDataPtr;
+            d->DeltaTime = deltaTime;
+            d->UnscaledDeltaTime = unscaledDeltaTime;
+            d->RealDeltaTime = realDeltaTime;
+            d->CompletedPtr = completedPtr;
+            d->EndIndex = count;
+            d->CompletedCount = 0;
+            d->Flags = 0u;
+            d->FastMode = fastMode;
+            d->UniformEase = s.uniformEase;
+            d->SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
+            d->NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
+            d->HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
+            d->FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
 
-            fixed (MotionData* corePtr = s.GetCoreArray())
+            int compCount;
+            uint fl;
+
+            if (!hasBoundCallbacks && kind != 0)
             {
-                if (!hasBoundCallbacks && kernel != null)
-                {
-                    BurstMotionKernels.UpdateNoOutput(corePtr, &ctx);
+                d->SkipOutput = 1;
+                BurstMotionKernels.Execute(d);
+                fl = d->Flags;
+                compCount = d->CompletedCount;
+                d->CompletedPtr = null;
+                s.isSteadyPlaying = false;
 
-                    if (ctx.Flags != 0)
-                    {
-                        if ((ctx.Flags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
-                        if ((ctx.Flags & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
-                        {
-                            InvokeCallbacksNoOutput(corePtr, s.GetManagedDataArray(), count);
-                        }
-                    }
-                }
-                else
+                if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
                 {
-                    fixed (MotionValuePair<TValue>* valuesPtr = s.GetValuesArray())
-                    {
-                        if (s.GetOptionsArray() == null && s.GetCurvesArray() == null && count * sizeof(TValue) <= 2048 && kernel != null)
-                        {
-                            byte* stackOut = stackalloc byte[count * sizeof(TValue)];
-                            kernel(corePtr, (byte*)valuesPtr, stackOut, &ctx);
-                            DispatchManagedCallbacks(s, corePtr, (TValue*)stackOut, count, ctx.Flags, hasBoundCallbacks);
-                        }
-                        else
-                        {
-                            ExecuteSingleThreadWithOptionsOrHeap(s, kernel, corePtr, valuesPtr, &ctx, count, hasBoundCallbacks);
-                        }
-                    }
+                    InvokeCallbacksNoOutput(s, count);
                 }
             }
-
-            if (ctx.CompletedCount > 0)
+            else
             {
-                s.RemoveAll(completedPtr, ctx.CompletedCount);
-            }
-        }
+                TValue* outPtr = GetOutputBuffer(count);
+                d->OutputPtr = (byte*)outPtr;
+                d->SkipOutput = 0;
 
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        void ExecuteSingleThreadWithOptionsOrHeap(
-            MotionStorage<TValue, TOptions, TAdapter> s,
-            ManagedKernelLauncher kernel,
-            MotionData* corePtr,
-            MotionValuePair<TValue>* valuesPtr,
-            BurstStepContext* ctx,
-            int count,
-            bool hasBoundCallbacks)
-        {
-            fixed (TOptions* optionsPtr = s.GetOptionsArray())
-            fixed (AnimationCurveData* curvesPtr = s.GetCurvesArray())
-            {
-                ctx->OptionsPtr = optionsPtr;
-                ctx->CurvesPtr = curvesPtr;
-
-                if (count * sizeof(TValue) <= 2048)
+                fixed (AnimationCurveData* curvesPtr = s.curvesArray)
                 {
-                    byte* stackOut = stackalloc byte[count * sizeof(TValue)];
-                    if (kernel != null)
+                    d->CurvesPtr = curvesPtr;
+                    if (kind != 0)
                     {
-                        kernel(corePtr, (byte*)valuesPtr, stackOut, ctx);
+                        BurstMotionKernels.Execute(d);
                     }
                     else
                     {
-                        DispatchGenericAdapter(corePtr, valuesPtr, optionsPtr, (TValue*)stackOut, ctx);
+                        DispatchGenericAdapter(s, outPtr, d);
                     }
-                    DispatchManagedCallbacks(s, corePtr, (TValue*)stackOut, count, ctx->Flags, hasBoundCallbacks);
+                    d->CurvesPtr = null;
                 }
-                else
+
+                fl = d->Flags;
+                compCount = d->CompletedCount;
+                d->CompletedPtr = null;
+                s.isSteadyPlaying = fastMode != 0 && (fl & BurstMotionKernels.FlagDirtySteady) == 0;
+                if (compCount < count)
                 {
-                    fixed (TValue* outputPtr = s.GetOutputArray(count))
+                    DispatchManagedCallbacks(s, outPtr, count, fl, hasBoundCallbacks);
+                }
+            }
+
+            if (compCount > 0)
+            {
+                s.RemoveAll(completedPtr, compCount);
+            }
+        }
+
+        internal override void FinishBatchedInPlace(ref BurstKernelData d)
+        {
+            var s = storage;
+            int count = d.EndIndex;
+            uint fl = d.Flags;
+            s.isSteadyPlaying = d.FastMode != 0 && (fl & BurstMotionKernels.FlagDirtySteady) == 0;
+
+            if (d.SkipOutput != 0)
+            {
+                if ((fl & ~BurstMotionKernels.FlagDirtySteady) != 0)
+                {
+                    if ((fl & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                    if ((fl & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
                     {
-                        if (kernel != null)
-                        {
-                            kernel(corePtr, (byte*)valuesPtr, (byte*)outputPtr, ctx);
-                        }
-                        else
-                        {
-                            DispatchGenericAdapter(corePtr, valuesPtr, optionsPtr, outputPtr, ctx);
-                        }
-                        DispatchManagedCallbacks(s, corePtr, outputPtr, count, ctx->Flags, hasBoundCallbacks);
+                        InvokeCallbacksNoOutput(s, count);
                     }
                 }
+            }
+            else
+            {
+                DispatchManagedCallbacks(s, (TValue*)d.OutputPtr, count, fl, s.updateActionCount > 0);
+            }
+        }
+
+        internal override void InvokeBatchedPlaying(byte* outputPtr, int count)
+        {
+            var s = storage;
+            if (s.nonSingleStateCount == 0)
+            {
+                InvokeSingleStatePlayingRange(s, (TValue*)outputPtr, 0, count, count);
+            }
+            else if (s.zeroStateCount == s.updateActionCount)
+            {
+                InvokeZeroStatePlayingRange(s, (TValue*)outputPtr, 0, count, count);
+            }
+            else
+            {
+                InvokeMixedStatePlayingRange(s, (TValue*)outputPtr, 0, count, count);
             }
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         void DispatchManagedCallbacks(
             MotionStorage<TValue, TOptions, TAdapter> s,
-            MotionData* corePtr,
             TValue* outputPtr,
             int count,
             uint flags,
@@ -315,24 +785,33 @@ namespace LitMotion
             {
                 if (hasBoundCallbacks)
                 {
-                    InvokeCallbacksPlaying(s, outputPtr, count);
+                    if (s.nonSingleStateCount == 0)
+                    {
+                        InvokeSingleStatePlayingRange(s, outputPtr, 0, count, count);
+                    }
+                    else if (s.zeroStateCount == s.updateActionCount)
+                    {
+                        InvokeZeroStatePlayingRange(s, outputPtr, 0, count, count);
+                    }
+                    else
+                    {
+                        InvokeMixedStatePlayingRange(s, outputPtr, 0, count, count);
+                    }
                 }
             }
             else if (hasBoundCallbacks || ((flags & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged))
             {
-                InvokeCallbacks(s, corePtr, outputPtr, 0, count);
+                InvokeCallbacks(s, outputPtr, 0, count);
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void DispatchGenericAdapter(
-            MotionData* corePtr,
-            MotionValuePair<TValue>* valuesPtr,
-            TOptions* optionsPtr,
+            MotionStorage<TValue, TOptions, TAdapter> s,
             TValue* outputPtr,
-            BurstStepContext* ctx)
+            BurstKernelData* d)
         {
-            int count = ctx->Count;
+            int count = d->EndIndex;
             var progresses = new NativeArray<float>(count, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var times = new NativeArray<double>(count, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
             var activeMask = new NativeArray<byte>(count, Allocator.Temp, NativeArrayOptions.UninitializedMemory);
@@ -342,18 +821,20 @@ namespace LitMotion
                 var tPtr = (double*)times.GetUnsafePtr();
                 var mPtr = (byte*)activeMask.GetUnsafePtr();
 
-                BurstMotionKernels.UpdateCoreGeneric(corePtr, pPtr, tPtr, mPtr, ctx);
+                BurstMotionKernels.UpdateCoreGeneric(d, pPtr, tPtr, mPtr);
 
+                var startPtr = s.GetStartValuesPtr();
+                var endPtr = s.GetEndValuesPtr();
+                var optionsPtr = s.GetOptionsPtr();
                 TOptions defaultOpts = default;
                 for (int i = 0; i < count; i++)
                 {
                     if (mPtr[i] != 0)
                     {
-                        var vPtr = valuesPtr + i;
                         ref var optRef = ref (optionsPtr != null ? ref optionsPtr[i] : ref defaultOpts);
                         outputPtr[i] = default(TAdapter).Evaluate(
-                            ref vPtr->StartValue,
-                            ref vPtr->EndValue,
+                            ref startPtr[i],
+                            ref endPtr[i],
                             ref optRef,
                             new MotionEvaluationContext { Progress = pPtr[i], Time = tPtr[i] });
                     }
@@ -392,106 +873,133 @@ namespace LitMotion
                 parallelCompletedList.Capacity = targetCap;
             }
 
-            if (parallelSpecialFlagPtr == null)
+            if (parallelFlagsPtr == null)
             {
-                parallelSpecialFlagPtr = (int*)UnsafeUtility.Malloc(sizeof(int), 4, Allocator.Persistent);
+                parallelFlagsPtr = (int*)UnsafeUtility.Malloc(sizeof(int), 4, Allocator.Persistent);
             }
+
+            pipelineHandles ??= new JobHandle[MaxPipelineSlices];
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         void UpdateParallel(int count, double deltaTime, double unscaledDeltaTime, double realDeltaTime, byte fastMode)
         {
-            if (!parallelOutput.IsCreated || parallelOutput.Length < count || !parallelCompletedList.IsCreated || parallelCompletedList.Capacity < count || parallelSpecialFlagPtr == null)
+            if (!parallelOutput.IsCreated || parallelOutput.Length < count || !parallelCompletedList.IsCreated || parallelCompletedList.Capacity < count || parallelFlagsPtr == null || pipelineHandles == null)
             {
                 EnsureParallelBuffers(count);
             }
 
             parallelCompletedList.Clear();
-            *parallelSpecialFlagPtr = 0;
+            *parallelFlagsPtr = 0;
 
             var s = storage;
-            bool hasBoundCallbacks = s.UpdateActionCount > 0;
+            bool hasBoundCallbacks = s.updateActionCount > 0;
             byte skipOutput = (!hasBoundCallbacks && adapterKind != 0) ? (byte)1 : (byte)0;
 
-            fixed (MotionData* corePtr = s.GetCoreArray())
+            if (fastMode != 0 && adapterKind != 0)
             {
-                if (skipOutput != 0 && fastMode != 0)
-                {
-                    const int chunkSize = 4096;
-                    int chunkCount = (count + chunkSize - 1) / chunkSize;
-                    var chunkJob = new BurstNoOutputChunkJob
-                    {
-                        CorePtr = corePtr,
-                        HasSpecialPtr = parallelSpecialFlagPtr,
-                        DeltaTime = deltaTime,
-                        Count = count,
-                        ChunkSize = chunkSize
-                    };
-                    chunkJob.Schedule(chunkCount, 1).Complete();
+                var outputPtr = skipOutput != 0 ? null : (TValue*)parallelOutput.GetUnsafePtr();
 
-                    int special = *parallelSpecialFlagPtr;
-                    if (special != 0)
-                    {
-                        s.MarkPendingRemovals();
-                        if (s.hasColdManaged)
-                        {
-                            InvokeCallbacksNoOutput(corePtr, s.GetManagedDataArray(), count);
-                        }
-                    }
+                BurstKernelData baseData = default;
+                baseData.DeltaTime = deltaTime;
+                baseData.UnscaledDeltaTime = unscaledDeltaTime;
+                baseData.RealDeltaTime = realDeltaTime;
+                baseData.Slab = s.slabHeaderPtr;
+                baseData.DestTimesPtr = s.timesPtr;
+                baseData.OutputPtr = (byte*)outputPtr;
+                baseData.AdapterKind = adapterKind;
+                baseData.FastMode = fastMode;
+                baseData.UniformEase = s.uniformEase;
+                baseData.SteadyPlaying = s.isSteadyPlaying ? (byte)1 : (byte)0;
+                baseData.NonUnitSpeed = s.nonUnitSpeedCount != 0 ? (byte)1 : (byte)0;
+                baseData.HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0;
+                baseData.FastAscii = s.nonFastAsciiCount == 0 ? (byte)1 : (byte)0;
+                baseData.SkipOutput = skipOutput;
+
+                if (skipOutput == 0 && hasBoundCallbacks && JobsUtility.JobWorkerCount > 0)
+                {
+                    ExecuteParallelPipelined(s, ref baseData, outputPtr, count);
                     return;
                 }
 
-                fixed (MotionValuePair<TValue>* valuesPtr = s.GetValuesArray())
-                fixed (TOptions* optionsPtr = s.GetOptionsArray())
-                fixed (AnimationCurveData* curvesPtr = s.GetCurvesArray())
+                int chunkSize = skipOutput != 0 ? 4096 : 2048;
+                int chunkCount = (count + chunkSize - 1) / chunkSize;
+                var chunkJob = new BurstKernelChunkJob
                 {
-                    var job = new MotionUpdateJob<TValue, TOptions, TAdapter>
-                    {
-                        CorePtr = corePtr,
-                        ValuesPtr = valuesPtr,
-                        OptionsPtr = optionsPtr,
-                        CurvesPtr = curvesPtr,
-                        HasSpecialPtr = parallelSpecialFlagPtr,
-                        DeltaTime = deltaTime,
-                        UnscaledDeltaTime = unscaledDeltaTime,
-                        RealDeltaTime = realDeltaTime,
-                        SkipOutput = skipOutput,
-                        FastMode = fastMode,
-                        Output = parallelOutput,
-                        CompletedIndexList = parallelCompletedList.AsParallelWriter()
-                    };
+                    BaseData = baseData,
+                    PackedFlagsPtr = parallelFlagsPtr,
+                    SliceOffset = 0,
+                    TotalCount = count,
+                    ChunkSize = chunkSize
+                };
+                chunkJob.Schedule(chunkCount, 1).Complete();
 
-                    int batchSize = skipOutput != 0 ? 4096 : (count >= 16384 ? 1024 : 256);
-                    job.Schedule(count, batchSize).Complete();
+                uint flags = (uint)(*parallelFlagsPtr);
+                s.isSteadyPlaying = (flags & BurstMotionKernels.FlagDirtySteady) == 0;
 
-                    int hasSpecial = *parallelSpecialFlagPtr;
-                    if (hasSpecial != 0)
+                if (skipOutput != 0)
+                {
+                    if ((flags & ~BurstMotionKernels.FlagDirtySteady) != 0)
                     {
-                        s.MarkPendingRemovals();
-                    }
-
-                    if (skipOutput != 0)
-                    {
-                        if (hasSpecial != 0 && s.hasColdManaged)
+                        if ((flags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                        if ((flags & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
                         {
-                            InvokeCallbacksNoOutput(corePtr, s.GetManagedDataArray(), count);
+                            InvokeCallbacksNoOutput(s, count);
                         }
                     }
-                    else
+                }
+                else
+                {
+                    DispatchManagedCallbacks(s, outputPtr, count, flags, hasBoundCallbacks);
+                }
+                return;
+            }
+
+            s.isSteadyPlaying = false;
+            fixed (AnimationCurveData* curvesPtr = s.curvesArray)
+            {
+                var job = new MotionUpdateJob<TValue, TOptions, TAdapter>
+                {
+                    TimesPtr = s.timesPtr,
+                    LoopStartsPtr = s.loopStartsPtr,
+                    DurationsPtr = s.durationsPtr,
+                    InvDurationsPtr = s.invDurationsPtr,
+                    ColdCorePtr = s.coldCorePtr,
+                    StartValuesPtr = s.GetStartValuesPtr(),
+                    EndValuesPtr = s.GetEndValuesPtr(),
+                    OptionsPtr = s.GetOptionsPtr(),
+                    CurvesPtr = curvesPtr,
+                    PackedFlagsPtr = parallelFlagsPtr,
+                    DeltaTime = deltaTime,
+                    UnscaledDeltaTime = unscaledDeltaTime,
+                    RealDeltaTime = realDeltaTime,
+                    SkipOutput = skipOutput,
+                    FastMode = fastMode,
+                    HasColdManaged = s.hasColdManaged ? (byte)1 : (byte)0,
+                    Output = parallelOutput,
+                    CompletedIndexList = parallelCompletedList.AsParallelWriter()
+                };
+
+                int batchSize = skipOutput != 0 ? 4096 : (count >= 16384 ? 1024 : 256);
+                job.Schedule(count, batchSize).Complete();
+
+                uint flags = (uint)(*parallelFlagsPtr);
+                if ((flags & BurstMotionKernels.FlagHasCompleted) != 0)
+                {
+                    s.MarkPendingRemovals();
+                }
+
+                if (skipOutput != 0)
+                {
+                    if ((flags & BurstMotionKernels.FlagHasCallbacks) != 0 && s.hasColdManaged)
                     {
-                        var outputPtr = (TValue*)parallelOutput.GetUnsafePtr();
-                        if (hasSpecial == 0)
-                        {
-                            if (hasBoundCallbacks)
-                            {
-                                InvokeCallbacksPlaying(s, outputPtr, count);
-                            }
-                        }
-                        else
-                        {
-                            InvokeCallbacks(s, corePtr, outputPtr, 0, count);
-                        }
+                        InvokeCallbacksNoOutput(s, count);
                     }
+                }
+                else if (parallelCompletedList.Length < count)
+                {
+                    var outputPtr = (TValue*)parallelOutput.GetUnsafePtr();
+                    DispatchManagedCallbacks(s, outputPtr, count, flags, hasBoundCallbacks);
                 }
             }
 
@@ -502,58 +1010,314 @@ namespace LitMotion
             }
         }
 
-        void InvokeCallbacksPlaying(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int count)
+        void ExecuteParallelPipelined(
+            MotionStorage<TValue, TOptions, TAdapter> s,
+            ref BurstKernelData baseData,
+            TValue* outputPtr,
+            int totalCount)
         {
-            int i = 0;
-            var fastCallbacks = s.GetFastCallbacksArray();
+            const int SubChunk = 1024;
+            int rawSliceSize = (totalCount + MaxPipelineSlices - 1) / MaxPipelineSlices;
+            int sliceSize = ((rawSliceSize + SubChunk - 1) / SubChunk) * SubChunk;
+            if (sliceSize < SubChunk) sliceSize = SubChunk;
+
+            var handles = pipelineHandles;
+            int slices = 0;
+            for (int start = 0; start < totalCount; start += sliceSize)
+            {
+                int end = start + sliceSize;
+                if (end > totalCount || slices == MaxPipelineSlices - 1) end = totalCount;
+                int subChunks = (end - start + SubChunk - 1) / SubChunk;
+                var sliceJob = new BurstKernelChunkJob
+                {
+                    BaseData = baseData,
+                    PackedFlagsPtr = parallelFlagsPtr,
+                    SliceOffset = start,
+                    TotalCount = end,
+                    ChunkSize = SubChunk
+                };
+                handles[slices++] = sliceJob.Schedule(subChunks, 1);
+                if (end == totalCount) break;
+            }
+
+            JobHandle.ScheduleBatchedJobs();
+            pipelineNextSlice = 0;
+            pipelineSliceCount = slices;
+            s.activePipelineRunner = this;
+
+            try
+            {
+                int sliceStart = 0;
+                for (int p = 0; p < slices; p++)
+                {
+                    int sliceEnd = sliceStart + sliceSize;
+                    if (sliceEnd > totalCount || p == slices - 1) sliceEnd = totalCount;
+
+                    if (pipelineNextSlice <= p)
+                    {
+                        while (pipelineNextSlice <= p)
+                        {
+                            handles[pipelineNextSlice].Complete();
+                            pipelineNextSlice++;
+                        }
+                        if (pipelineNextSlice >= slices)
+                        {
+                            pipelineSliceCount = 0;
+                            s.activePipelineRunner = null;
+                        }
+                    }
+
+                    uint curFlags = (uint)(*parallelFlagsPtr);
+                    if ((curFlags & BurstMotionKernels.FlagHasSpecial) != 0)
+                    {
+                        CompleteActivePipeline();
+                        uint allFlags = (uint)(*parallelFlagsPtr);
+                        s.isSteadyPlaying = (allFlags & BurstMotionKernels.FlagDirtySteady) == 0;
+                        if ((allFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                        InvokeCallbacks(s, outputPtr, sliceStart, totalCount);
+                        return;
+                    }
+
+                    bool keepGoing;
+                    if (s.nonSingleStateCount == 0)
+                    {
+                        keepGoing = InvokeSingleStatePlayingRange(s, outputPtr, sliceStart, sliceEnd, totalCount);
+                    }
+                    else if (s.zeroStateCount == s.updateActionCount)
+                    {
+                        keepGoing = InvokeZeroStatePlayingRange(s, outputPtr, sliceStart, sliceEnd, totalCount);
+                    }
+                    else
+                    {
+                        keepGoing = InvokeMixedStatePlayingRange(s, outputPtr, sliceStart, sliceEnd, totalCount);
+                    }
+
+                    if (!keepGoing)
+                    {
+                        // Mid-slice stateVersion change or exception already completed pipeline & handled remainder!
+                        uint allFlags = (uint)(*parallelFlagsPtr);
+                        s.isSteadyPlaying = false;
+                        if ((allFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+                        return;
+                    }
+
+                    sliceStart = sliceEnd;
+                }
+
+                uint finalFlags = (uint)(*parallelFlagsPtr);
+                s.isSteadyPlaying = (finalFlags & BurstMotionKernels.FlagDirtySteady) == 0;
+                if ((finalFlags & BurstMotionKernels.FlagHasCompleted) != 0) s.MarkPendingRemovals();
+            }
+            finally
+            {
+                if (s.activePipelineRunner != null)
+                {
+                    CompleteActivePipeline();
+                }
+            }
+        }
+
+        static bool InvokeSingleStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
+        {
+            int idx = startIdx;
+            var fastCallbacks = s.fastCallbacks;
             int expectedVersion = s.stateVersion;
 
             try
             {
-                if (s.nonSingleStateCount == 0)
+                if (typeof(TValue) == typeof(Vector3))
                 {
-                    for (; i < count; i++)
+                    var posDel = (object)KnownTransformDelegates.Position;
+                    var localPosDel = (object)KnownTransformDelegates.LocalPosition;
+                    var scaleDel = (object)KnownTransformDelegates.LocalScale;
+                    var v3Ptr = (Vector3*)outputPtr;
+
+                    for (; idx < endIdx; idx++)
                     {
-                        ref var cb = ref fastCallbacks[i];
+                        ref var cb = ref fastCallbacks[idx];
                         var action = cb.Action;
                         if (action != null)
                         {
-                            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[i], cb.State);
+                            var state = cb.State;
+                            if (action == posDel)
+                            {
+                                UnsafeUtility.As<object, Transform>(ref state).position = v3Ptr[idx];
+                            }
+                            else if (action == localPosDel)
+                            {
+                                UnsafeUtility.As<object, Transform>(ref state).localPosition = v3Ptr[idx];
+                            }
+                            else if (action == scaleDel)
+                            {
+                                UnsafeUtility.As<object, Transform>(ref state).localScale = v3Ptr[idx];
+                            }
+                            else
+                            {
+                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
+                            }
+
                             if (s.stateVersion != expectedVersion)
                             {
-                                FallbackMidCallbackLoop(s, outputPtr, i + 1, count);
-                                return;
+                                s.EnsurePipelineCompleted();
+                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                                return false;
                             }
                         }
                     }
-                    return;
+                    return true;
                 }
 
-                if (s.zeroStateCount == s.UpdateActionCount)
+                if (typeof(TValue) == typeof(Quaternion))
                 {
-                    for (; i < count; i++)
+                    var rotDel = (object)KnownTransformDelegates.Rotation;
+                    var localRotDel = (object)KnownTransformDelegates.LocalRotation;
+                    var qPtr = (Quaternion*)outputPtr;
+
+                    for (; idx < endIdx; idx++)
                     {
-                        var action = fastCallbacks[i].Action;
+                        ref var cb = ref fastCallbacks[idx];
+                        var action = cb.Action;
                         if (action != null)
                         {
-                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[i]);
+                            var state = cb.State;
+                            if (action == rotDel)
+                            {
+                                UnsafeUtility.As<object, Transform>(ref state).rotation = qPtr[idx];
+                            }
+                            else if (action == localRotDel)
+                            {
+                                UnsafeUtility.As<object, Transform>(ref state).localRotation = qPtr[idx];
+                            }
+                            else
+                            {
+                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
+                            }
+
                             if (s.stateVersion != expectedVersion)
                             {
-                                FallbackMidCallbackLoop(s, outputPtr, i + 1, count);
-                                return;
+                                s.EnsurePipelineCompleted();
+                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                                return false;
                             }
                         }
                     }
-                    return;
+                    return true;
                 }
 
-                var managedDataArray = s.GetManagedDataArray();
-                var noState = FastCallbackSentinels.NoState;
-                var multiState = FastCallbackSentinels.MultiState;
-
-                for (; i < count; i++)
+                if (s.updateActionCount == totalCount)
                 {
-                    ref var cb = ref fastCallbacks[i];
+                    for (; idx < endIdx; idx++)
+                    {
+                        ref var cb = ref fastCallbacks[idx];
+                        var action = cb.Action;
+                        UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], cb.State);
+                        if (s.stateVersion != expectedVersion)
+                        {
+                            s.EnsurePipelineCompleted();
+                            InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    for (; idx < endIdx; idx++)
+                    {
+                        ref var cb = ref fastCallbacks[idx];
+                        var action = cb.Action;
+                        if (action != null)
+                        {
+                            UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], cb.State);
+                            if (s.stateVersion != expectedVersion)
+                            {
+                                s.EnsurePipelineCompleted();
+                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                s.EnsurePipelineCompleted();
+                int nextIdx = HandlePlayingException(ex, s, idx);
+                if (nextIdx < totalCount)
+                {
+                    InvokeCallbacks(s, outputPtr, nextIdx, totalCount);
+                }
+                return false;
+            }
+        }
+
+        static bool InvokeZeroStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
+        {
+            int idx = startIdx;
+            var fastCallbacks = s.fastCallbacks;
+            int expectedVersion = s.stateVersion;
+
+            try
+            {
+                if (s.updateActionCount == totalCount)
+                {
+                    for (; idx < endIdx; idx++)
+                    {
+                        var action = fastCallbacks[idx].Action;
+                        UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
+                        if (s.stateVersion != expectedVersion)
+                        {
+                            s.EnsurePipelineCompleted();
+                            InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    for (; idx < endIdx; idx++)
+                    {
+                        var action = fastCallbacks[idx].Action;
+                        if (action != null)
+                        {
+                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
+                            if (s.stateVersion != expectedVersion)
+                            {
+                                s.EnsurePipelineCompleted();
+                                InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                                return false;
+                            }
+                        }
+                    }
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                s.EnsurePipelineCompleted();
+                int nextIdx = HandlePlayingException(ex, s, idx);
+                if (nextIdx < totalCount)
+                {
+                    InvokeCallbacks(s, outputPtr, nextIdx, totalCount);
+                }
+                return false;
+            }
+        }
+
+        static bool InvokeMixedStatePlayingRange(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIdx, int endIdx, int totalCount)
+        {
+            int idx = startIdx;
+            var fastCallbacks = s.fastCallbacks;
+            var managedDataArray = s.managedDataArray;
+            var noState = FastCallbackSentinels.NoState;
+            var multiState = FastCallbackSentinels.MultiState;
+            int expectedVersion = s.stateVersion;
+
+            try
+            {
+                for (; idx < endIdx; idx++)
+                {
+                    ref var cb = ref fastCallbacks[idx];
                     var action = cb.Action;
                     if (action != null)
                     {
@@ -562,67 +1326,70 @@ namespace LitMotion
                         {
                             if (state != multiState)
                             {
-                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[i], state);
+                                UnsafeUtility.As<object, Action<TValue, object>>(ref action)(outputPtr[idx], state);
                             }
                             else
                             {
-                                managedDataArray[i].InvokeMultiState(action, in outputPtr[i]);
+                                managedDataArray[idx].InvokeMultiState(action, in outputPtr[idx]);
                             }
                         }
                         else
                         {
-                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[i]);
+                            UnsafeUtility.As<object, Action<TValue>>(ref action)(outputPtr[idx]);
                         }
 
                         if (s.stateVersion != expectedVersion)
                         {
-                            FallbackMidCallbackLoop(s, outputPtr, i + 1, count);
-                            return;
+                            s.EnsurePipelineCompleted();
+                            InvokeCallbacks(s, outputPtr, idx + 1, totalCount);
+                            return false;
                         }
                     }
                 }
-                return;
+                return true;
             }
             catch (Exception ex)
             {
-                fixed (MotionData* corePtr = s.GetCoreArray())
+                s.EnsurePipelineCompleted();
+                int nextIdx = HandlePlayingException(ex, s, idx);
+                if (nextIdx < totalCount)
                 {
-                    HandleUpdateException(ex, s, corePtr, ref i);
-                    if (i < count)
-                    {
-                        InvokeCallbacks(s, corePtr, outputPtr, i, count);
-                    }
+                    InvokeCallbacks(s, outputPtr, nextIdx, totalCount);
                 }
+                return false;
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static void FallbackMidCallbackLoop(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIndex, int count)
+        static int HandlePlayingException(Exception ex, MotionStorage<TValue, TOptions, TAdapter> s, int failedIdx)
         {
-            fixed (MotionData* corePtr = s.GetCoreArray())
-            {
-                InvokeCallbacks(s, corePtr, outputPtr, startIndex, count);
-            }
+            int nextIdx = failedIdx;
+            HandleUpdateException(ex, s, ref nextIdx);
+            return nextIdx;
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static void InvokeCallbacksNoOutput(MotionData* corePtr, ManagedMotionData[] managedDataArray, int count)
+        static void InvokeCallbacksNoOutput(MotionStorage<TValue, TOptions, TAdapter> s, int count)
         {
+            var managedDataArray = s.managedDataArray;
+            if (managedDataArray == null) return;
+
             for (int i = 0; i < count; i++)
             {
-                ref var state = ref (corePtr + i)->State;
-                if (state.IsInSequence) continue;
+                var c = s.coldCorePtr + i;
+                if (c->IsInSequence) continue;
 
-                var status = state.Status;
+                var status = c->Status;
                 if (status is MotionStatus.Playing or MotionStatus.Completed or MotionStatus.Delayed)
                 {
                     ref var managedData = ref managedDataArray[i];
-                    if (state.CompletedLoops > state.PrevCompletedLoops)
+                    if (c->CompletedLoops > c->PrevCompletedLoops)
                     {
-                        managedData.InvokeOnLoopComplete(state.CompletedLoops);
+                        managedData.InvokeOnLoopComplete(c->CompletedLoops);
                     }
 
-                    if (status == MotionStatus.Completed && state.Status != state.PrevStatus)
+                    c = s.coldCorePtr + i;
+                    if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
                     {
                         managedData.InvokeOnComplete();
                     }
@@ -630,63 +1397,62 @@ namespace LitMotion
             }
         }
 
-        static void InvokeCallbacks(MotionStorage<TValue, TOptions, TAdapter> s, MotionData* corePtr, TValue* outputPtr, int startIndex, int count)
+        static void InvokeCallbacks(MotionStorage<TValue, TOptions, TAdapter> s, TValue* outputPtr, int startIndex, int count)
         {
             int lastIndex = startIndex;
             while (lastIndex < count)
             {
                 try
                 {
-                    InvokeCallbacksLoop(s, corePtr, outputPtr, lastIndex, ref lastIndex, count);
+                    InvokeCallbacksLoop(s, outputPtr, lastIndex, ref lastIndex, count);
                     break;
                 }
                 catch (Exception ex)
                 {
-                    HandleUpdateException(ex, s, corePtr, ref lastIndex);
+                    HandleUpdateException(ex, s, ref lastIndex);
                 }
             }
         }
 
         static void InvokeCallbacksLoop(
             MotionStorage<TValue, TOptions, TAdapter> s,
-            MotionData* corePtr,
             TValue* outputPtr,
             int startIndex,
             ref int lastIndex,
             int count)
         {
-            var fastCallbacks = s.GetFastCallbacksArray();
-            var managedDataArray = s.GetManagedDataArray();
-            bool hasCold = s.hasColdManaged;
-
             for (int i = startIndex; i < count; i++)
             {
-                ref var state = ref (corePtr + i)->State;
-                if (state.IsInSequence) continue;
+                var c = s.coldCorePtr + i;
+                if (c->IsInSequence) continue;
 
-                var status = state.Status;
+                var status = c->Status;
                 if (status == MotionStatus.Playing)
                 {
-                    ref var cb = ref fastCallbacks[i];
+                    ref var cb = ref s.fastCallbacks[i];
                     var action = cb.Action;
                     if (action != null)
                     {
                         lastIndex = i;
-                        cb.Invoke(action, in outputPtr[i], managedDataArray, i);
+                        cb.Invoke(action, in outputPtr[i], s.managedDataArray, i);
                     }
 
-                    if (hasCold && state.CompletedLoops > state.PrevCompletedLoops)
+                    if (s.hasColdManaged && s.managedDataArray != null)
                     {
-                        var loopAction = managedDataArray[i].OnLoopCompleteAction;
-                        if (loopAction != null)
+                        c = s.coldCorePtr + i;
+                        if (c->CompletedLoops > c->PrevCompletedLoops)
                         {
-                            ManagedMotionData.InvokeLoopActionSafe(loopAction, state.CompletedLoops);
+                            var loopAction = s.managedDataArray[i].OnLoopCompleteAction;
+                            if (loopAction != null)
+                            {
+                                ManagedMotionData.InvokeLoopActionSafe(loopAction, c->CompletedLoops);
+                            }
                         }
                     }
                 }
                 else if (status == MotionStatus.Completed || status == MotionStatus.Delayed)
                 {
-                    InvokeDelayedOrCompleted(s, ref state, in outputPtr[i], status, ref lastIndex, i);
+                    InvokeDelayedOrCompleted(s, in outputPtr[i], status, ref lastIndex, i);
                 }
             }
         }
@@ -694,35 +1460,35 @@ namespace LitMotion
         [MethodImpl(MethodImplOptions.NoInlining)]
         static void InvokeDelayedOrCompleted(
             MotionStorage<TValue, TOptions, TAdapter> s,
-            ref MotionData.MotionState state,
             in TValue value,
             MotionStatus status,
             ref int lastIndex,
             int index)
         {
-            bool hasCold = s.hasColdManaged;
-            var managedDataArray = s.GetManagedDataArray();
+            bool hasCold = s.hasColdManaged && s.managedDataArray != null;
 
-            if (status == MotionStatus.Completed || !hasCold || !managedDataArray[index].SkipValuesDuringDelay)
+            if (status == MotionStatus.Completed || !hasCold || !s.managedDataArray[index].SkipValuesDuringDelay)
             {
-                ref var cb = ref s.GetFastCallbacksArray()[index];
+                ref var cb = ref s.fastCallbacks[index];
                 var action = cb.Action;
                 if (action != null)
                 {
                     lastIndex = index;
-                    cb.Invoke(action, in value, managedDataArray, index);
+                    cb.Invoke(action, in value, s.managedDataArray, index);
                 }
             }
 
-            if (hasCold)
+            if (s.hasColdManaged && s.managedDataArray != null)
             {
-                ref var managedData = ref managedDataArray[index];
-                if (state.CompletedLoops > state.PrevCompletedLoops)
+                var c = s.coldCorePtr + index;
+                ref var managedData = ref s.managedDataArray[index];
+                if (c->CompletedLoops > c->PrevCompletedLoops)
                 {
-                    managedData.InvokeOnLoopComplete(state.CompletedLoops);
+                    managedData.InvokeOnLoopComplete(c->CompletedLoops);
                 }
 
-                if (status == MotionStatus.Completed && state.Status != state.PrevStatus)
+                c = s.coldCorePtr + index;
+                if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
                 {
                     managedData.InvokeOnComplete();
                 }
@@ -733,31 +1499,34 @@ namespace LitMotion
         static void HandleUpdateException(
             Exception ex,
             MotionStorage<TValue, TOptions, TAdapter> s,
-            MotionData* corePtr,
             ref int lastIndex)
         {
             int i = lastIndex;
-            ref var state = ref (corePtr + i)->State;
-            var status = state.Status;
+            var c = s.coldCorePtr + i;
+            var status = c->Status;
 
             MotionDispatcher.GetUnhandledExceptionHandler()?.Invoke(ex);
-            if (s.hasColdManaged)
+            if (s.hasColdManaged && s.managedDataArray != null)
             {
-                ref var managedData = ref s.GetManagedDataArray()[i];
+                c = s.coldCorePtr + i;
+                ref var managedData = ref s.managedDataArray[i];
                 if (managedData.CancelOnError)
                 {
-                    state.Status = MotionStatus.Canceled;
+                    c->Status = MotionStatus.Canceled;
                     s.MarkPendingRemovals();
+                    s.isSteadyPlaying = false;
+                    MotionManager.MarkBatchDirty();
                     managedData.OnCancelAction?.Invoke();
                 }
                 else
                 {
-                    if (state.CompletedLoops > state.PrevCompletedLoops)
+                    if (c->CompletedLoops > c->PrevCompletedLoops)
                     {
-                        managedData.InvokeOnLoopComplete(state.CompletedLoops);
+                        managedData.InvokeOnLoopComplete(c->CompletedLoops);
                     }
 
-                    if (status == MotionStatus.Completed && state.Status != state.PrevStatus)
+                    c = s.coldCorePtr + i;
+                    if (status == MotionStatus.Completed && c->Status != c->PrevStatus)
                     {
                         managedData.InvokeOnComplete();
                     }
@@ -769,6 +1538,7 @@ namespace LitMotion
 
         public override void Reset(double time, double unscaledTime, double realtime)
         {
+            CompleteActivePipeline();
             prevTime = time;
             prevUnscaledTime = unscaledTime;
             prevRealtime = realtime;
@@ -777,6 +1547,13 @@ namespace LitMotion
 
         public void Dispose()
         {
+            CompleteActivePipeline();
+            if (persistentOutputPtr != null)
+            {
+                UnsafeUtility.Free(persistentOutputPtr, Allocator.Persistent);
+                persistentOutputPtr = null;
+                persistentOutputCap = 0;
+            }
             if (parallelOutput.IsCreated)
             {
                 parallelOutput.Dispose();
@@ -787,10 +1564,10 @@ namespace LitMotion
                 parallelCompletedList.Dispose();
                 parallelCompletedList = default;
             }
-            if (parallelSpecialFlagPtr != null)
+            if (parallelFlagsPtr != null)
             {
-                UnsafeUtility.Free(parallelSpecialFlagPtr, Allocator.Persistent);
-                parallelSpecialFlagPtr = null;
+                UnsafeUtility.Free(parallelFlagsPtr, Allocator.Persistent);
+                parallelFlagsPtr = null;
             }
         }
     }
